@@ -23,6 +23,9 @@ export function setAuthToken(token: string | null) {
   else localStorage.removeItem(AUTH_TOKEN_KEY)
 }
 
+/** Fired when an authenticated request is rejected — AuthProvider signs the session out. */
+export const AUTH_EXPIRED_EVENT = 'npf:auth-expired'
+
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const token = getAuthToken()
   const headers = new Headers(init.headers)
@@ -30,7 +33,9 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
-  return fetch(apiUrl(path), { ...init, headers })
+  const res = await fetch(apiUrl(path), { ...init, headers })
+  if (res.status === 401 && token) window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT))
+  return res
 }
 
 export async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {

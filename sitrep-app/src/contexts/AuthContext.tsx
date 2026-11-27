@@ -9,7 +9,7 @@ import {
 } from 'react'
 import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { apiFetch, apiJson, apiUrl, getAuthToken, setAuthToken } from '../lib/api'
+import { AUTH_EXPIRED_EVENT, apiFetch, apiJson, apiUrl, getAuthToken, setAuthToken } from '../lib/api'
 import { postLoginPath } from '../lib/navigation'
 import type { PortalId } from '../lib/navigation'
 import type { AuthUser, OfficerProfile, UserJurisdiction } from './auth-types'
@@ -154,6 +154,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     setUser(null)
     setAuthToken(null)
+  }, [])
+
+  useEffect(() => {
+    const onExpired = () => {
+      setUser(null)
+      setAuthToken(null)
+    }
+    window.addEventListener(AUTH_EXPIRED_EVENT, onExpired)
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onExpired)
   }, [])
 
   const value = useMemo<AuthContextValue>(
