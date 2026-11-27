@@ -2,6 +2,7 @@ import { Router } from 'express'
 import bcrypt from 'bcrypt'
 import { createHash } from 'node:crypto'
 import { officerStatus, resolvePosition } from './commandOfficerMap.js'
+import { appendAuditLedgerBlockSafe } from './auditLedger.js'
 
 export const SEVERITIES = ['low', 'medium', 'high', 'critical']
 export const LEVELS = ['dpo', 'area', 'state', 'fhq']
@@ -606,6 +607,7 @@ export function createIncidentRouter({ pool, authMiddleware, requireAnyPortal, g
       const cur = (await pool.query(`SELECT status, severity, escalation_level FROM incidents WHERE id = $1`, [id])).rows[0]
       const action = req.params.action
       let alert = false
+      let escalateTo = null
       if (action === 'acknowledge') {
         if (cur.status !== 'open') return res.status(409).json({ error: `Incident already ${cur.status}` })
         await pool.query(
@@ -621,6 +623,7 @@ export function createIncidentRouter({ pool, authMiddleware, requireAnyPortal, g
           slaDue(cur.severity),
         ])
         alert = true
+        escalateTo = up
       } else if (action === 'resolve') {
         if (cur.status === 'resolved') return res.status(409).json({ error: 'Incident already resolved' })
         if (!note) return res.status(400).json({ error: 'Resolution note required' })
@@ -632,6 +635,15 @@ export function createIncidentRouter({ pool, authMiddleware, requireAnyPortal, g
         return res.status(400).json({ error: 'Note required' })
       }
       await addEvent(pool, id, req.auth.sub, action === 'note' ? 'note' : `${action}d`, note)
+      if (action === 'escalate') {
+        appendAuditLedgerBlockSafe(pool, {
+          eventType: 'INCIDENT_ESCALATED',
+          actorId: req.auth.sub,
+          actorUsername: req.auth.username,
+          actorRole: req.auth.portal,
+          payloadSummary: { incidentId: id, fromLevel: cur.escalation_level, toLevel: escalateTo },
+        })
+      }
       const inc = await loadIncident(pool, id)
       broadcastIncident(getIo(), inc, { alert })
       res.json({ incident: inc })

@@ -16,6 +16,7 @@ import { createEc8aOcrRouter } from './ec8aOcr.js'
 import { createChatRouter } from './chat.js'
 import { createCommandDirectoryRouter } from './commandDirectory.js'
 import { checkDuressLogin, createIncident, createIncidentRouter, runSafetyTick } from './incidents.js'
+import { appendAuditLedgerBlockSafe } from './auditLedger.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 dotenv.config({ path: path.join(__dirname, '../../.env.local') })
@@ -1168,21 +1169,51 @@ app.post('/api/admin/credential-batches', authMiddleware, requireAdmin, async (r
   }
 })
 
+const HOUR_SLOTS = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22]
+
+/** Live 2-hour activity buckets for today (field submissions + incidents). */
+async function loadLiveHourlyMetrics() {
+  const [subs, incs] = await Promise.all([
+    pool
+      .query(
+        `SELECT EXTRACT(HOUR FROM received_at)::int AS h, COUNT(*)::int AS c
+         FROM field_capture_outbox WHERE received_at >= CURRENT_DATE GROUP BY 1`,
+      )
+      .catch(() => ({ rows: [] })),
+    pool
+      .query(
+        `SELECT EXTRACT(HOUR FROM created_at)::int AS h, COUNT(*)::int AS c
+         FROM incidents WHERE created_at >= CURRENT_DATE GROUP BY 1`,
+      )
+      .catch(() => ({ rows: [] })),
+  ])
+  const bucket = (rows) => {
+    const m = new Map()
+    for (const r of rows) {
+      const slot = Math.floor(Number(r.h) / 2) * 2
+      m.set(slot, (m.get(slot) ?? 0) + Number(r.c))
+    }
+    return HOUR_SLOTS.map((h) => m.get(h) ?? 0)
+  }
+  return {
+    labels: HOUR_SLOTS.map((h) => String(h).padStart(2, '0')),
+    submissions: bucket(subs.rows),
+    incidents: bucket(incs.rows),
+  }
+}
+
 async function loadDashboardSummaryData(pool, { includeRecentProvisioning = true } = {}) {
   const queries = [
-    pool.query(
-      `SELECT registered_pus, active_field_officers, pending_approvals FROM dashboard_kpis WHERE id = 1`,
-    ),
+    pool.query(`SELECT COUNT(*)::int AS c FROM geo_polling_units`),
     pool.query(
       `SELECT states_and_fct, lgas, wards, polling_units FROM geography_summary WHERE id = 1`,
     ),
-    pool.query(
-      `SELECT hour_slot, submissions, incidents FROM dashboard_hourly_metrics
-       WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM dashboard_hourly_metrics)
-       ORDER BY hour_slot ASC`,
-    ),
-    pool.query(`SELECT sort_order, label, status FROM readiness_items ORDER BY sort_order ASC`),
+    loadLiveHourlyMetrics(),
+    pool.query(`SELECT COUNT(*)::int AS c FROM app_users WHERE portal = 'field'`),
+    pool.query(`SELECT COUNT(*)::int AS c FROM app_users WHERE portal = 'field' AND onboarding_complete = false`),
     pool.query(`SELECT COUNT(*)::int AS c FROM political_parties`),
+    pool.query(`SELECT COUNT(*)::int AS c FROM officer_profiles WHERE assigned_polling_unit_id IS NOT NULL`),
+    pool.query(`SELECT COUNT(*)::int AS c FROM cryptographic_audit_ledger`).catch(() => ({ rows: [{ c: null }] })),
   ]
   if (includeRecentProvisioning) {
     queries.push(
@@ -1197,34 +1228,49 @@ async function loadDashboardSummaryData(pool, { includeRecentProvisioning = true
     )
   }
   const results = await Promise.all(queries)
-  const kpis = results[0]
+  const pus = results[0]
   const geo = results[1]
   const hourly = results[2]
-  const readiness = results[3]
-  const partyCount = results[4]
-  const recent = includeRecentProvisioning ? results[5] : null
+  const fieldOfficers = results[3]
+  const pendingApprovals = results[4]
+  const partyCount = results[5]
+  const assigned = results[6]
+  const ledger = results[7]
+  const recent = includeRecentProvisioning ? results[8] : null
 
-  const k = kpis.rows[0] || {}
   const g = geo.rows[0] || {}
-  const items = readiness.rows.map((r) => ({
-    label: r.label,
-    status: r.status,
-  }))
+  const officerCount = fieldOfficers.rows[0]?.c ?? 0
+  const assignedCount = assigned.rows[0]?.c ?? 0
+  const ledgerBlocks = ledger.rows[0]?.c
+
+  const items = [
+    { label: 'Setup & config', status: (pus.rows[0]?.c ?? 0) > 0 || (g.polling_units ?? 0) > 0 ? 'done' : 'pending' },
+    { label: 'Party registration', status: (partyCount.rows[0]?.c ?? 0) > 0 ? 'done' : 'pending' },
+    { label: 'Agent provisioning', status: officerCount > 0 ? 'done' : 'pending' },
+    {
+      label: 'PU assignment',
+      status: assignedCount > 0 ? 'done' : officerCount > 0 ? 'progress' : 'pending',
+    },
+    {
+      label: 'Audit seal',
+      status: (ledgerBlocks ?? 0) > 1 ? 'done' : ledgerBlocks === 1 ? 'progress' : 'pending',
+    },
+  ]
   const done = items.filter((x) => x.status === 'done').length
   const readinessPercent = items.length ? Math.round((done / items.length) * 100) : 0
 
-  const labels = hourly.rows.map((r) => String(r.hour_slot).padStart(2, '0'))
-  const submissions = hourly.rows.map((r) => Number(r.submissions))
-  const incidents = hourly.rows.map((r) => Number(r.incidents))
+  const labels = hourly.labels
+  const submissions = hourly.submissions
+  const incidents = hourly.incidents
 
   const portalRole = (p) =>
     ({ admin: 'System Admin', field: 'NPF Field Officer (PU)', management: 'Management desk', igp: 'IGP Office' })[p] || p
 
   const payload = {
     kpis: {
-      registeredPus: k.registered_pus ?? 0,
-      activeFieldOfficers: k.active_field_officers ?? 0,
-      pendingApprovals: k.pending_approvals ?? 0,
+      registeredPus: pus.rows[0]?.c ?? g.polling_units ?? 0,
+      activeFieldOfficers: officerCount,
+      pendingApprovals: pendingApprovals.rows[0]?.c ?? 0,
       partiesRegistered: partyCount.rows[0]?.c ?? 0,
     },
     geography: {
@@ -1292,21 +1338,17 @@ async function loadFieldPortalContext(userId) {
     }
   }
 
-  const [geoR, electionsR, hourlyR] = await Promise.all([
+  const [geoR, electionsR, hourly] = await Promise.all([
     pool.query(`SELECT states_and_fct, lgas, wards, polling_units FROM geography_summary WHERE id = 1`),
     pool.query(
       `SELECT slug, name, election_date, status FROM elections WHERE status = 'active' ORDER BY election_date NULLS LAST, name ASC LIMIT 12`,
     ),
-    pool.query(
-      `SELECT hour_slot, submissions, incidents FROM dashboard_hourly_metrics
-       WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM dashboard_hourly_metrics)
-       ORDER BY hour_slot ASC`,
-    ),
+    loadLiveHourlyMetrics(),
   ])
   const g = geoR.rows[0] || {}
-  const labels = hourlyR.rows.map((r) => String(r.hour_slot).padStart(2, '0'))
-  const submissions = hourlyR.rows.map((r) => Number(r.submissions))
-  const incidents = hourlyR.rows.map((r) => Number(r.incidents))
+  const labels = hourly.labels
+  const submissions = hourly.submissions
+  const incidents = hourly.incidents
 
   return {
     officer: {
@@ -1566,6 +1608,30 @@ app.get(
   },
 )
 
+/** GET /api/elections — shared election picker for every authenticated portal */
+app.get('/api/elections', authMiddleware, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT slug, name, status, election_date FROM elections ORDER BY election_date DESC NULLS LAST, name ASC LIMIT 64`,
+    )
+    return res.json({
+      elections: rows.map((r) => ({
+        slug: r.slug,
+        name: r.name,
+        status: r.status,
+        electionDate: r.election_date
+          ? r.election_date instanceof Date
+            ? r.election_date.toISOString().slice(0, 10)
+            : String(r.election_date).slice(0, 10)
+          : null,
+      })),
+    })
+  } catch (e) {
+    console.error(e)
+    return res.status(500).json({ error: 'Failed to load elections' })
+  }
+})
+
 /** GET /api/igp/elections — election picker for results dashboards (IGP + Management) */
 app.get('/api/igp/elections', authMiddleware, requireAnyPortal('igp', 'management'), async (req, res) => {
   try {
@@ -1642,7 +1708,7 @@ app.get('/api/field/elections', authMiddleware, requireAnyPortal('field'), async
 app.get(
   '/api/field/elections/:slug/candidate-parties',
   authMiddleware,
-  requireAnyPortal('field'),
+  requireAnyPortal('field', 'management', 'igp', 'admin'),
   async (req, res) => {
     try {
       const slug = decodeURIComponent(String(req.params.slug || ''))
@@ -1873,6 +1939,16 @@ app.post('/api/field/sync', authMiddleware, requireAnyPortal('field'), async (re
            RETURNING id`,
           params.slice(0, 9),
         )
+      }
+      if (ins.rows.length > 0) {
+        appendAuditLedgerBlockSafe(pool, {
+          eventType:
+            kind === 'incident' ? 'INCIDENT_REPORTED' : kind === 'violence' ? 'INCIDENT_ESCALATED' : 'SITREP_SUBMITTED',
+          actorId: userId,
+          actorUsername: req.auth.username,
+          actorRole: req.auth.portal,
+          payloadSummary: { kind, clientId, captureId: ins.rows[0].id },
+        })
       }
       results.push({ clientId, ok: true, duplicate: ins.rows.length === 0 })
     } catch (e) {
@@ -2846,7 +2922,7 @@ app.get('/api/geography/full-tree', authMiddleware, async (req, res) => {
 })
 
 /** GET /api/geo/layers/states — GeoJSON FeatureCollection for map overlay */
-app.get('/api/geo/layers/states', async (req, res) => {
+app.get('/api/geo/layers/states', authMiddleware, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT code, name, boundary_geojson FROM geo_states WHERE boundary_geojson IS NOT NULL`,
@@ -3100,6 +3176,121 @@ app.get('/api/public/situation-room/live', async (req, res) => {
     const code = e && typeof e === 'object' && 'code' in e ? String(e.code) : ''
     if (code === '42P01') return res.status(503).json({ error: 'Database migrations pending' })
     return res.status(500).json({ error: 'Failed to load live wall data' })
+  }
+})
+
+/** GET /api/public/situation-room/summary — aggregated wall KPIs, feed, incident pins + national tally (no PII). */
+app.get('/api/public/situation-room/summary', async (req, res) => {
+  try {
+    const officers = await pool.query(
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE s.telemetry_at > now() - interval '5 minutes')::int AS live
+       FROM app_users u LEFT JOIN officer_safety s ON s.user_id = u.id
+       WHERE u.portal = 'field'`,
+    )
+    const pulse = await pool.query(
+      `SELECT (SELECT COUNT(*) FROM incidents WHERE status <> 'resolved')::int AS open_incidents,
+              (SELECT COUNT(*) FROM incidents WHERE status <> 'resolved' AND severity IN ('critical','high'))::int AS critical_incidents,
+              (SELECT COUNT(*) FROM sos_alerts WHERE status = 'active')::int AS sos_active`,
+    )
+    const reportsToday = await pool
+      .query(`SELECT COUNT(*)::int AS c FROM field_capture_outbox WHERE received_at >= CURRENT_DATE`)
+      .catch(() => ({ rows: [{ c: 0 }] }))
+    const feed = await pool
+      .query(
+        `SELECT * FROM (
+           SELECT 'capture' AS src,
+                  CASE WHEN lower(coalesce(f.payload->>'severity','')) IN ('critical','red','high') THEN 'critical'
+                       WHEN lower(coalesce(f.payload->>'severity','')) IN ('medium','amber') THEN 'medium'
+                       ELSE 'low' END AS severity,
+                  CASE f.kind WHEN 'sitrep' THEN 'Field SitRep — ' || coalesce(f.payload->>'securityStatus', 'routine')
+                       WHEN 'incident' THEN coalesce(f.payload->>'category', 'Incident')
+                       ELSE 'Violence alert' END AS title,
+                  gs.name AS state_name, pu.code AS pu_code, f.device_created_at AS created_at
+           FROM field_capture_outbox f
+           LEFT JOIN officer_profiles op ON op.user_id = f.user_id
+           LEFT JOIN geo_polling_units pu ON pu.id = op.assigned_polling_unit_id
+           LEFT JOIN geo_wards w ON w.id = pu.ward_id
+           LEFT JOIN geo_lgas gl ON gl.id = w.lga_id
+           LEFT JOIN geo_states gs ON gs.id = gl.state_id
+           WHERE f.device_created_at > now() - interval '48 hours'
+           UNION ALL
+           SELECT 'incident', i.severity, i.title, gs2.name, i.pu_code, i.created_at
+           FROM incidents i LEFT JOIN geo_states gs2 ON gs2.id = i.state_id
+           WHERE i.status <> 'resolved'
+         ) feed ORDER BY created_at DESC LIMIT 20`,
+      )
+      .catch(() => ({ rows: [] }))
+    const incidentsGeo = await pool
+      .query(
+        `SELECT i.id, i.severity, i.title, i.lat, i.lng, gs.name AS state_name
+         FROM incidents i LEFT JOIN geo_states gs ON gs.id = i.state_id
+         WHERE i.status <> 'resolved' AND i.lat IS NOT NULL AND i.lng IS NOT NULL
+         ORDER BY i.created_at DESC LIMIT 200`,
+      )
+      .catch(() => ({ rows: [] }))
+
+    let tally = null
+    try {
+      const latest = await pool.query(`SELECT id, name FROM elections ORDER BY election_date DESC NULLS LAST, id DESC LIMIT 1`)
+      if (latest.rows.length) {
+        const [byParty, meta] = await Promise.all([
+          pool.query(
+            `SELECT p.abbreviation, SUM(v.votes)::bigint AS votes
+             FROM election_pu_party_votes v JOIN political_parties p ON p.id = v.party_id
+             WHERE v.election_id = $1 GROUP BY p.abbreviation ORDER BY votes DESC LIMIT 8`,
+            [latest.rows[0].id],
+          ),
+          pool.query(
+            `SELECT COUNT(DISTINCT polling_unit_id)::int AS pus, COALESCE(SUM(votes), 0)::bigint AS total
+             FROM election_pu_party_votes WHERE election_id = $1`,
+            [latest.rows[0].id],
+          ),
+        ])
+        tally = {
+          election: latest.rows[0].name,
+          byParty: byParty.rows.map((r) => ({ abbreviation: r.abbreviation, votes: Number(r.votes) })),
+          reportingPus: meta.rows[0]?.pus ?? 0,
+          totalVotes: Number(meta.rows[0]?.total ?? 0),
+        }
+      }
+    } catch {
+      tally = null
+    }
+
+    res.setHeader('Cache-Control', 'no-store')
+    return res.json({
+      counts: {
+        officersTotal: officers.rows[0]?.total ?? 0,
+        officersLive: officers.rows[0]?.live ?? 0,
+        reportsToday: reportsToday.rows[0]?.c ?? 0,
+        openIncidents: pulse.rows[0]?.open_incidents ?? 0,
+        criticalIncidents: pulse.rows[0]?.critical_incidents ?? 0,
+        sosActive: pulse.rows[0]?.sos_active ?? 0,
+      },
+      feed: feed.rows.map((r) => ({
+        src: r.src,
+        severity: r.severity,
+        title: r.title,
+        stateName: r.state_name ?? null,
+        puCode: r.pu_code ?? null,
+        createdAt: r.created_at,
+      })),
+      incidentsGeo: incidentsGeo.rows.map((r) => ({
+        id: Number(r.id),
+        severity: r.severity,
+        title: r.title,
+        lat: Number(r.lat),
+        lng: Number(r.lng),
+        stateName: r.state_name ?? null,
+      })),
+      tally,
+    })
+  } catch (e) {
+    console.error(e)
+    const code = e && typeof e === 'object' && 'code' in e ? String(e.code) : ''
+    if (code === '42P01') return res.status(503).json({ error: 'Database migrations pending' })
+    return res.status(500).json({ error: 'Failed to load situation room summary' })
   }
 })
 
@@ -4003,6 +4194,20 @@ app.post('/api/operations/results/ec8a', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'pollingUnitId is required' })
     }
 
+    // Field officers may only submit evidence for their assigned polling unit —
+    // same scoping rule as POST /api/field/elections/:slug/votes.
+    if (req.auth.portal === 'field') {
+      const prof = await pool.query(`SELECT assigned_polling_unit_id FROM officer_profiles WHERE user_id = $1`, [
+        req.auth.sub,
+      ])
+      const assigned = prof.rows[0]?.assigned_polling_unit_id
+      if (!assigned || String(assigned) !== String(pollingUnitId)) {
+        return res
+          .status(403)
+          .json({ error: 'EC8A evidence may only be submitted for your assigned polling unit' })
+      }
+    }
+
     const election = await resolveElectionHelper(electionSlug)
     if (!election) return res.status(404).json({ error: 'Election not found' })
 
@@ -4102,6 +4307,20 @@ app.post('/api/operations/results/ec8a', authMiddleware, async (req, res) => {
         )
       }
     }
+
+    appendAuditLedgerBlockSafe(pool, {
+      eventType: 'RESULT_CAPTURED',
+      actorId: req.auth.sub,
+      actorUsername: req.auth.username,
+      actorRole: req.auth.portal,
+      payloadSummary: {
+        evidenceId: rows[0].id,
+        electionId: election.id,
+        pollingUnitId,
+        anomalies,
+        photoHashSha256: computedHash,
+      },
+    })
 
     const io = req.app.get('io')
     if (io) {
@@ -5000,7 +5219,7 @@ app.patch('/api/operations/qrf/dispatches/:id/status', authMiddleware, requireAn
 
 /* --- 1. POLITICAL PARTY & AGENT INCIDENT ATTRIBUTION --- */
 
-app.get('/api/intelligence/parties/attribution', authMiddleware, async (req, res) => {
+app.get('/api/intelligence/parties/attribution', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const election = await resolveElectionHelper(req.query.electionSlug)
     const partyId = req.query.partyId
@@ -5128,7 +5347,7 @@ app.post('/api/intelligence/parties/attribution', authMiddleware, async (req, re
 
 /* --- 2. ACCREDITED STAKEHOLDERS & OBSERVERS REGISTRY --- */
 
-app.get('/api/intelligence/stakeholders', authMiddleware, async (req, res) => {
+app.get('/api/intelligence/stakeholders', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const category = req.query.category
     const stateId = req.query.stateId ? parseInt(req.query.stateId, 10) : null
@@ -5274,7 +5493,7 @@ app.patch('/api/intelligence/stakeholders/:id', authMiddleware, requireAnyPortal
 
 /* --- 3. SCENARIO PLAYBOOKS & POST-ELECTION PLANNING --- */
 
-app.get('/api/intelligence/scenarios/playbooks', authMiddleware, async (req, res) => {
+app.get('/api/intelligence/scenarios/playbooks', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const { rows } = await pool.query(`SELECT * FROM scenario_playbooks ORDER BY id ASC`)
     return res.json({ playbooks: rows })
@@ -5284,7 +5503,7 @@ app.get('/api/intelligence/scenarios/playbooks', authMiddleware, async (req, res
   }
 })
 
-app.get('/api/intelligence/scenarios/activations', authMiddleware, async (req, res) => {
+app.get('/api/intelligence/scenarios/activations', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const stateId = req.query.stateId ? parseInt(req.query.stateId, 10) : null
     const params = []
@@ -5400,7 +5619,7 @@ app.patch('/api/intelligence/scenarios/activations/:id', authMiddleware, require
 
 /* --- 4. TRIBUNAL EVIDENCE EXPORT BUNDLES --- */
 
-app.get('/api/intelligence/tribunal/bundles', authMiddleware, async (req, res) => {
+app.get('/api/intelligence/tribunal/bundles', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const election = await resolveElectionHelper(req.query.electionSlug)
     const stateId = req.query.stateId ? parseInt(req.query.stateId, 10) : null
@@ -5525,7 +5744,7 @@ app.post('/api/intelligence/tribunal/bundles', authMiddleware, requireAnyPortal(
 
 /* --- 1. JOINT TASKFORCE INTER-AGENCY COORDINATION --- */
 
-app.get('/api/coordination/agencies', authMiddleware, async (req, res) => {
+app.get('/api/coordination/agencies', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const stateId = req.query.stateId ? parseInt(req.query.stateId, 10) : null
     const agencyCode = req.query.agencyCode
@@ -5674,7 +5893,7 @@ app.patch('/api/coordination/agencies/:id', authMiddleware, requireAnyPortal('ma
 
 /* --- 2. COMMAND DIRECTIVES & FLASH SIGNALS BROADCASTING --- */
 
-app.get('/api/coordination/directives', authMiddleware, async (req, res) => {
+app.get('/api/coordination/directives', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const stateId = req.query.stateId ? parseInt(req.query.stateId, 10) : null
     const priority = req.query.priority
@@ -5760,6 +5979,21 @@ app.post('/api/coordination/directives', authMiddleware, requireAnyPortal('manag
 
     const directive = rows[0]
 
+    appendAuditLedgerBlockSafe(pool, {
+      eventType: 'DIRECTIVE_ISSUED',
+      actorId: req.auth.sub,
+      actorUsername: req.auth.username,
+      actorRole: req.auth.portal,
+      payloadSummary: {
+        directiveId: directive.id,
+        directiveCode,
+        priority,
+        commandLevel,
+        targetScope,
+        title,
+      },
+    })
+
     const io = req.app.get('io')
     if (io) {
       io.emit('directive_broadcasted', {
@@ -5814,7 +6048,7 @@ app.post('/api/coordination/directives/:id/acknowledge', authMiddleware, async (
 
 /* --- 3. GEOFENCED QRF PROXIMITY & RAPID ALERTING RULES --- */
 
-app.get('/api/coordination/geofence/rules', authMiddleware, async (req, res) => {
+app.get('/api/coordination/geofence/rules', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const { rows } = await pool.query(`SELECT * FROM geofenced_qrf_rules ORDER BY id ASC`)
     return res.json({ rules: rows })
@@ -5866,7 +6100,23 @@ app.post('/api/coordination/geofence/match', authMiddleware, async (req, res) =>
 
 /* --- 4. SITUATION ROOM MULTI-SCREEN WALL SYNCHRONIZATION --- */
 
-app.get('/api/coordination/situation-room/sync', authMiddleware, async (req, res) => {
+/** Public read-only wall-sync state for unauthenticated situation-room screens. */
+app.get('/api/public/situation-room/sync', async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT active_layout, active_state_id, audio_alerts_enabled, updated_at
+       FROM situation_room_synced_views WHERE id = 1`,
+    )
+    return res.json({
+      sync: rows[0] ?? { active_layout: 'split_tactical', active_state_id: null, audio_alerts_enabled: true },
+    })
+  } catch (e) {
+    console.error('Public situation room sync error:', e)
+    return res.status(500).json({ error: 'Failed to load situation room sync state' })
+  }
+})
+
+app.get('/api/coordination/situation-room/sync', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT s.*, u.username AS controller_username, coalesce(p.full_name, u.username) AS controller_name
@@ -5928,7 +6178,7 @@ app.post('/api/coordination/situation-room/sync', authMiddleware, requireAnyPort
 
 /* --- 1. OFFLINE SYNC CONFLICT RESOLUTION & QUEUE TELEMETRY --- */
 
-app.get('/api/technology/offline-sync/telemetry', authMiddleware, async (req, res) => {
+app.get('/api/technology/offline-sync/telemetry', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const outboxQ = await pool.query(
       `SELECT COUNT(*)::int AS total_captured,
@@ -5993,7 +6243,7 @@ app.post('/api/technology/offline-sync/resolve', authMiddleware, requireAnyPorta
 
 /* --- 2. DEVICE BIOMETRIC TELEMETRY & FIELD OFFICER HEALTH --- */
 
-app.get('/api/technology/telemetry/devices', authMiddleware, async (req, res) => {
+app.get('/api/technology/telemetry/devices', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT t.*, u.username, coalesce(p.full_name, u.username) AS officer_name,
@@ -6096,7 +6346,7 @@ app.post('/api/technology/telemetry/heartbeat', authMiddleware, async (req, res)
 
 /* --- 3. LOW-BANDWIDTH SMS & USSD INGESTION GATEWAY --- */
 
-app.get('/api/technology/sms-gateway/queue', authMiddleware, async (req, res) => {
+app.get('/api/technology/sms-gateway/queue', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT * FROM sms_ussd_inbound_queue ORDER BY created_at DESC LIMIT 100`
@@ -6197,10 +6447,12 @@ app.post('/api/technology/sms-gateway/ingest', authMiddleware, async (req, res) 
 
 /* --- 4. CRYPTOGRAPHIC IMMUTABLE BLOCK AUDIT LEDGER --- */
 
-app.get('/api/technology/audit-ledger/blocks', authMiddleware, async (req, res) => {
+app.get('/api/technology/audit-ledger/blocks', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
+    const eventType = req.query?.event_type ? String(req.query.event_type).slice(0, 48) : null
     const { rows } = await pool.query(
-      `SELECT * FROM cryptographic_audit_ledger ORDER BY block_index DESC LIMIT 80`
+      `SELECT * FROM cryptographic_audit_ledger ${eventType ? 'WHERE event_type = $1' : ''} ORDER BY block_index DESC LIMIT 80`,
+      eventType ? [eventType] : [],
     )
 
     return res.json({ blocks: rows })
@@ -6210,7 +6462,7 @@ app.get('/api/technology/audit-ledger/blocks', authMiddleware, async (req, res) 
   }
 })
 
-app.post('/api/technology/audit-ledger/verify', authMiddleware, async (req, res) => {
+app.post('/api/technology/audit-ledger/verify', authMiddleware, requireAnyPortal('management', 'igp', 'admin'), async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT block_index, previous_block_hash, current_block_hash, event_type, payload_summary, created_at

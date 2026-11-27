@@ -1,7 +1,10 @@
 import { Server } from 'socket.io'
 import jwt from 'jsonwebtoken'
-import { joinCommandRooms } from './incidents.js'
+import { joinCommandRooms, raiseSos } from './incidents.js'
 import { ChatError, persistAndDeliverChatMessage, sendAuthorizedDm } from './chat.js'
+import { appendAuditLedgerBlock } from './auditLedger.js'
+
+const COMMAND_PORTALS = ['management', 'igp', 'admin']
 
 export function initWebSockets(httpServer, pool, JWT_SECRET) {
   const io = new Server(httpServer, {
@@ -327,8 +330,9 @@ export function initWebSockets(httpServer, pool, JWT_SECRET) {
 
     // ---- Phase 1-5 Operational Live Event Channels ----
 
-    // Flash Command Directive broadcast
+    // Flash Command Directive broadcast — command portals only
     socket.on('emit_flash_directive', (data) => {
+      if (!COMMAND_PORTALS.includes(user.portal)) return
       // Broadcast to all portals or specific target
       const payload = {
         ...data,
@@ -338,26 +342,67 @@ export function initWebSockets(httpServer, pool, JWT_SECRET) {
       io.emit('flash_directive_received', payload)
     })
 
-    // Situation Room Video Wall synchronization broadcast
+    // Situation Room Video Wall synchronization broadcast — command portals only
     socket.on('emit_wall_sync', (syncState) => {
+      if (!COMMAND_PORTALS.includes(user.portal)) return
       socket.broadcast.emit('wall_sync_updated', syncState)
     })
 
-    // Panic / SOS Silent Distress Beacon
-    socket.on('emit_panic_sos', (data) => {
-      const sosAlert = {
-        officerId: user.sub,
-        officerUsername: user.username,
-        timestamp: new Date().toISOString(),
-        coords: data?.coords || null,
-        notes: data?.notes || 'SILENT PANIC SOS TRIGGERED FROM FIELD'
+    // Panic / SOS Silent Distress Beacon — persisted like POST /api/sos so the
+    // alert survives even when no command user is online
+    socket.on('emit_panic_sos', async (data) => {
+      if (user.portal !== 'field') return
+      const lat = Number(data?.coords?.lat ?? data?.lat)
+      const lng = Number(data?.coords?.lng ?? data?.lng)
+      try {
+        const sosId = await raiseSos(pool, io, user.sub, 'panic', {
+          lat: Number.isFinite(lat) ? lat : null,
+          lng: Number.isFinite(lng) ? lng : null,
+          accuracy: Number.isFinite(Number(data?.coords?.accuracy ?? data?.accuracy))
+            ? Number(data?.coords?.accuracy ?? data?.accuracy)
+            : null,
+          note: data?.notes ? String(data.notes).slice(0, 500) : 'SILENT PANIC SOS TRIGGERED FROM FIELD',
+        })
+        io.to('portal_management').to('portal_igp').to('portal_admin').emit('panic_sos_alert', {
+          sosId,
+          officerId: user.sub,
+          officerUsername: user.username,
+          timestamp: new Date().toISOString(),
+          coords: Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null,
+          notes: data?.notes || 'SILENT PANIC SOS TRIGGERED FROM FIELD'
+        })
+      } catch (e) {
+        console.error('[ws] panic sos persist failed', e)
       }
-      io.to('portal_management').to('portal_igp').to('portal_admin').emit('panic_sos_alert', sosAlert)
     })
 
-    // Officer Safety Dead-Man's Switch Check-in
-    socket.on('emit_officer_checkin', (data) => {
-      io.to('portal_management').to('portal_igp').emit('officer_checkin_recorded', {
+    // Officer Safety Dead-Man's Switch Check-in — persisted to officer_safety
+    // like POST /api/safety/checkin
+    socket.on('emit_officer_checkin', async (data) => {
+      if (user.portal !== 'field') return
+      const lat = Number(data?.lat)
+      const lng = Number(data?.lng)
+      try {
+        const settings = await pool.query(`SELECT value FROM system_settings WHERE key = 'safety'`)
+        const configured = Number(settings.rows[0]?.value?.checkinIntervalMinutes)
+        const interval = Number.isFinite(configured) && configured >= 5 && configured <= 1440 ? Math.round(configured) : 60
+        await pool.query(
+          `INSERT INTO officer_safety (user_id, interval_minutes, last_ok_at, next_due_at, missed_flagged_at,
+             last_lat, last_lng, telemetry_at, position_source)
+           VALUES ($1, $2, now(), now() + make_interval(mins => $2), NULL, $3::double precision, $4::double precision,
+             now(), CASE WHEN $3::double precision IS NOT NULL AND $4::double precision IS NOT NULL THEN 'checkin' ELSE NULL END)
+           ON CONFLICT (user_id) DO UPDATE SET last_ok_at = now(),
+             next_due_at = now() + make_interval(mins => officer_safety.interval_minutes), missed_flagged_at = NULL,
+             last_lat = COALESCE($3::double precision, officer_safety.last_lat),
+             last_lng = COALESCE($4::double precision, officer_safety.last_lng), telemetry_at = now(),
+             position_source = CASE WHEN $3::double precision IS NOT NULL AND $4::double precision IS NOT NULL
+               THEN 'checkin' ELSE officer_safety.position_source END`,
+          [user.sub, interval, Number.isFinite(lat) ? lat : null, Number.isFinite(lng) ? lng : null],
+        )
+      } catch (e) {
+        console.error('[ws] officer checkin persist failed', e)
+      }
+      io.to('portal_management').to('portal_igp').to('portal_admin').emit('officer_checkin_recorded', {
         officerId: user.sub,
         officerUsername: user.username,
         status: data?.status || 'OK',
@@ -365,9 +410,20 @@ export function initWebSockets(httpServer, pool, JWT_SECRET) {
       })
     })
 
-    // Cryptographic Block Mined & Broadcast
-    socket.on('emit_ledger_block', (block) => {
-      io.emit('crypto_block_appended', block)
+    // Cryptographic Block Mined & Broadcast — persisted so the chain is real
+    socket.on('emit_ledger_block', async (block) => {
+      try {
+        const row = await appendAuditLedgerBlock(pool, {
+          eventType: String(block?.eventType ?? block?.event_type ?? 'LEDGER_EVENT').slice(0, 48),
+          actorId: user.sub,
+          actorUsername: user.username,
+          actorRole: user.portal ?? null,
+          payloadSummary: block?.payloadSummary ?? block?.payload_summary ?? block?.payload ?? {},
+        })
+        io.emit('crypto_block_appended', row)
+      } catch (e) {
+        console.error('[ws] ledger block persist failed', e)
+      }
     })
   })
 
