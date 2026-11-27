@@ -304,6 +304,7 @@ function Dashboard({
     ],
     [
       { key: 'reference', icon: 'flag-outline', label: 'Parties & candidates', tone: 'neutral', onPress: () => router.push('/reference') },
+      { key: 'network', icon: 'server-outline', label: 'Network settings', hint: 'Server address · connection', tone: 'neutral', onPress: () => router.push('/network-settings') },
     ],
   ]
 
@@ -389,7 +390,7 @@ function Dashboard({
               {syncStatus ? <Text style={styles.syncBody}>{syncStatus}</Text> : null}
               {syncErrors.length > 0 ? (
                 <Text style={[styles.syncBody, { color: t.danger }]} numberOfLines={2}>
-                  {`Sync errors: ${syncErrors.length}. ${syncErrors[0] ?? 'Tap network settings to verify server connection.'}`}
+                  {`Sync errors: ${syncErrors.length}. ${syncErrors[0] ?? 'Open Network settings from the officer menu to verify the server connection.'}`}
                 </Text>
               ) : null}
             </View>

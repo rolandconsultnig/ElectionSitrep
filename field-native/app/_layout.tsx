@@ -10,7 +10,8 @@ import * as SplashScreen from 'expo-splash-screen'
 import * as Updates from 'expo-updates'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 SplashScreen.preventAutoHideAsync()
 
@@ -63,14 +64,16 @@ function NavStack() {
   return (
     <SocketProvider token={token} userId={user?.id ?? null} username={user?.username ?? null}>
       <StatusBar style="dark" />
-      <Stack
-        screenOptions={{
-          headerStyle: { backgroundColor: colors.surface },
-          headerTintColor: colors.text,
-          headerShadowVisible: false,
-          contentStyle: { backgroundColor: colors.bg },
-        }}
-      >
+      <View style={styles.shell}>
+        <GeofenceBanner />
+        <Stack
+          screenOptions={{
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.text,
+            headerShadowVisible: false,
+            contentStyle: { backgroundColor: colors.bg },
+          }}
+        >
         <Stack.Screen name="index" options={{ headerShown: false, contentStyle: { backgroundColor: tactical.bg } }} />
         <Stack.Screen
           name="login"
@@ -92,7 +95,8 @@ function NavStack() {
         <Stack.Screen name="turnout" options={{ title: 'Voter turnout', headerShown: true }} />
         <Stack.Screen name="reference" options={{ title: 'Parties & candidates', headerShown: true }} />
         <Stack.Screen name="history" options={{ title: 'Submission history', headerShown: true }} />
-      </Stack>
+        </Stack>
+      </View>
       {!ready && (
         <View
           style={[StyleSheet.absoluteFillObject, { justifyContent: 'center', alignItems: 'center', backgroundColor: tactical.bg }]}
@@ -100,7 +104,6 @@ function NavStack() {
           <ActivityIndicator size="large" color={tactical.cyan} />
         </View>
       )}
-      <GeofenceBanner />
       {otaStatus ? (
         <View style={styles.otaBanner}>
           <ActivityIndicator size="small" color={tactical.cyan} />
@@ -116,15 +119,40 @@ function NavStack() {
 
 function GeofenceBanner() {
   const { geofence } = useSocket()
+  const insets = useSafeAreaInsets()
+  const [compact, setCompact] = useState(false)
+  const breachKey = geofence?.breached ? `${geofence.puName}:${Math.round(geofence.distanceM ?? 0)}` : ''
+  // Re-expand whenever the breach changes (new PU or materially new distance).
+  useEffect(() => { setCompact(false) }, [breachKey])
   if (!geofence?.breached) return null
   const dist = geofence.distanceM != null ? ` (${Math.round(geofence.distanceM)}m away)` : ''
+  if (compact) {
+    return (
+      <Pressable
+        onPress={() => setCompact(false)}
+        style={[styles.geofenceCompact, { marginTop: insets.top + 6 }]}
+        accessibilityRole="button"
+        accessibilityLabel="Out of post alert — expand"
+      >
+        <Text style={styles.geofenceCompactText} numberOfLines={1}>
+          OUT OF POST{geofence.distanceM != null ? ` · ${Math.round(geofence.distanceM)}m` : ''} · tap to expand
+        </Text>
+      </Pressable>
+    )
+  }
   return (
-    <View style={styles.geofenceBanner}>
+    <Pressable
+      onPress={() => setCompact(true)}
+      style={[styles.geofenceBanner, { marginTop: insets.top + 8 }]}
+      accessibilityRole="button"
+      accessibilityLabel="Out of post alert — tap to compact"
+    >
       <Text style={styles.geofenceTitle}>OUT OF POST</Text>
       <Text style={styles.geofenceText}>
         You have left {geofence.puName}{dist}. Return to your assigned polling unit.
       </Text>
-    </View>
+      <Text style={styles.geofenceHint}>Tap to compact this alert</Text>
+    </Pressable>
   )
 }
 
@@ -143,6 +171,7 @@ export default function RootLayout() {
 }
 
 const styles = StyleSheet.create({
+  shell: { flex: 1, backgroundColor: tactical.bg },
   otaBanner: {
     position: 'absolute',
     top: 50,
@@ -165,23 +194,27 @@ const styles = StyleSheet.create({
   },
   otaText: { fontSize: 13, fontWeight: '600', color: tactical.cyan, letterSpacing: 0.3 },
   geofenceBanner: {
-    position: 'absolute',
-    top: 50,
-    left: 14,
-    right: 14,
+    marginTop: 8,
+    marginHorizontal: 14,
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 10,
     borderRadius: 14,
     backgroundColor: 'rgba(120,16,16,0.97)',
     borderWidth: 1,
     borderColor: '#ff5c5c',
-    elevation: 14,
-    zIndex: 50,
-    shadowColor: '#000',
-    shadowOpacity: 0.6,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 6 },
   },
   geofenceTitle: { fontSize: 12, fontWeight: '800', color: '#ffd7d7', letterSpacing: 1.6 },
-  geofenceText: { fontSize: 13, fontWeight: '600', color: '#ffecec', marginTop: 4 },
+  geofenceText: { fontSize: 13, fontWeight: '600', color: '#ffecec', marginTop: 3 },
+  geofenceHint: { fontSize: 10, fontWeight: '600', color: '#ffb4b4', marginTop: 4, letterSpacing: 0.4 },
+  geofenceCompact: {
+    marginTop: 6,
+    marginHorizontal: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: 'rgba(120,16,16,0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,92,92,0.7)',
+  },
+  geofenceCompactText: { fontSize: 10, fontWeight: '800', color: '#ffd7d7', letterSpacing: 1.2 },
 })
