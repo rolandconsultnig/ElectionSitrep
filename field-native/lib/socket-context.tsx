@@ -46,6 +46,7 @@ type SocketContextValue = {
   sendMessage: (roomId: string, content: string) => Promise<boolean>
   incomingCall: IncomingCallInfo | null
   outgoingCall: { callId: string; callType: 'video' | 'audio' } | null
+  callPeer: { peerId: string; incoming: boolean; callType: 'video' | 'audio' } | null
   callState: CallState
   startCall: (type: 'video' | 'audio') => void
   cancelCall: () => void
@@ -71,6 +72,7 @@ export function SocketProvider({ children, token, userId, username }: {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [incomingCall, setIncomingCall] = useState<IncomingCallInfo | null>(null)
   const [outgoingCall, setOutgoingCall] = useState<{ callId: string; callType: 'video' | 'audio' } | null>(null)
+  const [callPeer, setCallPeer] = useState<{ peerId: string; incoming: boolean; callType: 'video' | 'audio' } | null>(null)
   const [callState, setCallState] = useState<CallState>('idle')
   const [geofence, setGeofence] = useState<GeofenceStatus | null>(null)
   const callPeerIdRef = useRef<string | null>(null)
@@ -122,20 +124,24 @@ export function SocketProvider({ children, token, userId, username }: {
         return
       }
       callPeerIdRef.current = data.responderId
+      setCallPeer({ peerId: data.responderId, incoming: false, callType: outgoing.callType })
       setCallState('in-call')
     })
     newSocket.on('call_unavailable', () => {
       setOutgoingCall(null)
+      setCallPeer(null)
       setCallState('idle')
     })
     newSocket.on('call_ended', () => {
       setIncomingCall(null)
       setOutgoingCall(null)
       callPeerIdRef.current = null
+      setCallPeer(null)
       setCallState('idle')
     })
     newSocket.on('call_taken', () => {
       setOutgoingCall(null)
+      setCallPeer(null)
       setCallState('idle')
     })
 
@@ -287,6 +293,7 @@ export function SocketProvider({ children, token, userId, username }: {
   const cancelCall = useCallback(() => {
     if (outgoingCall) socket?.emit('cancel_call', { callId: outgoingCall.callId })
     setOutgoingCall(null)
+    setCallPeer(null)
     setCallState('idle')
   }, [outgoingCall, socket])
 
@@ -294,6 +301,7 @@ export function SocketProvider({ children, token, userId, username }: {
     if (!incomingCall || !socket) return
     const call = incomingCall
     callPeerIdRef.current = call.callerId
+    setCallPeer({ peerId: call.callerId, incoming: true, callType: call.callType })
     setIncomingCall(null)
     setCallState('in-call')
     socket.emit('call_response', { callId: call.callId, callerId: call.callerId, accepted: true })
@@ -310,6 +318,7 @@ export function SocketProvider({ children, token, userId, username }: {
     callPeerIdRef.current = null
     setIncomingCall(null)
     setOutgoingCall(null)
+    setCallPeer(null)
     setCallState('idle')
   }, [socket])
 
@@ -327,6 +336,7 @@ export function SocketProvider({ children, token, userId, username }: {
     sendMessage,
     incomingCall,
     outgoingCall,
+    callPeer,
     callState,
     startCall,
     cancelCall,
@@ -336,7 +346,7 @@ export function SocketProvider({ children, token, userId, username }: {
     sendWebrtcSignal,
     clearIncomingCall,
     geofence,
-  }), [socket, connected, hqOnlineCount, messages, sendMessage, incomingCall, outgoingCall, callState, startCall, cancelCall, answerCall, rejectCall, endCall, sendWebrtcSignal, clearIncomingCall, geofence])
+  }), [socket, connected, hqOnlineCount, messages, sendMessage, incomingCall, outgoingCall, callPeer, callState, startCall, cancelCall, answerCall, rejectCall, endCall, sendWebrtcSignal, clearIncomingCall, geofence])
 
   return <SocketContext.Provider value={value}>{children}</SocketContext.Provider>
 }

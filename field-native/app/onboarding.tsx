@@ -16,6 +16,7 @@ import { Redirect } from 'expo-router'
 import { useEffect, useRef, useState } from 'react'
 import {
   ActivityIndicator,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -43,6 +44,8 @@ export default function OnboardingScreen() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [showCamera, setShowCamera] = useState(false)
+  const [cameraKey, setCameraKey] = useState(0)
+  const [cameraReady, setCameraReady] = useState(false)
   const [verifying, setVerifying] = useState(false)
   const [verificationInstruction, setVerificationInstruction] = useState('Centre your face, then start verification.')
   const [faceStatus, setFaceStatus] = useState<'none' | 'one' | 'many'>('none')
@@ -94,9 +97,17 @@ export default function OnboardingScreen() {
 
   const needPassword = !user.onboardingComplete || user.passwordMustChange
 
+  function openCamera() {
+    setError(null)
+    setCameraReady(false)
+    // Bump the key so every open mounts a fresh native camera session.
+    setCameraKey((k) => k + 1)
+    setShowCamera(true)
+  }
+
   async function startVerification() {
     setError(null)
-    if (!cameraRef.current || verifying) return
+    if (!cameraRef.current || !cameraReady || verifying) return
     setVerifying(true)
     cancelVerificationRef.current = false
     machineRef.current = createMobileLivenessState()
@@ -150,6 +161,9 @@ export default function OnboardingScreen() {
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Photo capture failed.')
+      // A failed takePictureAsync leaves the native session unusable; close the
+      // view so "Start verification" retries against a freshly mounted camera.
+      setShowCamera(false)
     } finally {
       setVerifying(false)
     }
@@ -222,9 +236,21 @@ export default function OnboardingScreen() {
         <View style={styles.center}>
           <Text style={styles.title}>Camera access</Text>
           <Text style={styles.body}>We need the camera once for your verification photo (JPEG).</Text>
-          <Pressable onPress={() => requestPerm()} style={styles.btn}>
-            <Text style={styles.btnText}>Allow camera</Text>
-          </Pressable>
+          {perm && !perm.canAskAgain ? (
+            <>
+              <Text style={styles.err}>
+                Android has blocked the camera for this app, so the prompt will not appear. Turn it on in
+                Settings, then come back.
+              </Text>
+              <Pressable onPress={() => void Linking.openSettings()} style={styles.btn}>
+                <Text style={styles.btnText}>Open app settings</Text>
+              </Pressable>
+            </>
+          ) : (
+            <Pressable onPress={() => requestPerm()} style={styles.btn}>
+              <Text style={styles.btnText}>Allow camera</Text>
+            </Pressable>
+          )}
         </View>
       </SafeAreaView>
     )
@@ -233,7 +259,18 @@ export default function OnboardingScreen() {
   if (showCamera) {
     return (
       <View style={{ flex: 1, backgroundColor: '#000' }}>
-        <CameraView ref={cameraRef} style={{ flex: 1 }} facing="front" animateShutter={false} />
+        <CameraView
+          key={cameraKey}
+          ref={cameraRef}
+          style={{ flex: 1 }}
+          facing="front"
+          animateShutter={false}
+          onCameraReady={() => setCameraReady(true)}
+          onMountError={(e) => {
+            setError(e.message ? `Camera failed to start: ${e.message}` : 'Camera failed to start.')
+            setShowCamera(false)
+          }}
+        />
         <View style={styles.camHint}>
           {verifying ? (
             <View
@@ -278,10 +315,14 @@ export default function OnboardingScreen() {
           </Pressable>
           <Pressable
             onPress={startVerification}
-            style={[styles.btn, verifying && { opacity: 0.7 }]}
-            disabled={verifying}
+            style={[styles.btn, (verifying || !cameraReady) && { opacity: 0.7 }]}
+            disabled={verifying || !cameraReady}
           >
-            {verifying ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Start verification</Text>}
+            {verifying || !cameraReady ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.btnText}>Start verification</Text>
+            )}
           </Pressable>
         </SafeAreaView>
       </View>
@@ -333,7 +374,7 @@ export default function OnboardingScreen() {
           ) : null}
 
           <Text style={[styles.label, { marginTop: space.md }]}>Verification photo</Text>
-          <Pressable onPress={() => setShowCamera(true)} style={styles.photoBtn}>
+          <Pressable onPress={openCamera} style={styles.photoBtn}>
             <Text style={styles.photoBtnText}>{jpegDataUrl ? 'Retake photo (JPEG)' : 'Take photo (JPEG)'}</Text>
           </Pressable>
 

@@ -2,8 +2,8 @@ import { colors, radii, space } from '../lib/theme'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import * as ImageManipulator from 'expo-image-manipulator'
 import * as Location from 'expo-location'
-import { useRef, useState } from 'react'
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native'
+import { useEffect, useRef, useState } from 'react'
+import { ActivityIndicator, AppState, Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native'
 
 export type PhotoGeo = {
   lat: number
@@ -34,22 +34,40 @@ export function PhotoCapture({
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [needsSettings, setNeedsSettings] = useState(false)
+  const [cameraKey, setCameraKey] = useState(0)
+  const [cameraReady, setCameraReady] = useState(false)
   const [geo, setGeo] = useState<PhotoGeo | null>(null)
+
+  // A CameraView survives `open` toggles as the same native session. Android
+  // releases the camera while the app is backgrounded, so releasing it here and
+  // remounting on the next open avoids resuming into a dead session.
+  useEffect(() => {
+    if (!open) return
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') setOpen(false)
+    })
+    return () => sub.remove()
+  }, [open])
 
   async function openCamera() {
     setError(null)
     if (!perm?.granted) {
       const req = await requestPerm()
       if (!req.granted) {
+        setNeedsSettings(!req.canAskAgain)
         setError('Camera permission denied — cannot attach evidence photo.')
         return
       }
     }
+    setNeedsSettings(false)
+    setCameraReady(false)
+    setCameraKey((k) => k + 1)
     setOpen(true)
   }
 
   async function capture() {
-    if (!cameraRef.current || busy) return
+    if (!cameraRef.current || busy || !cameraReady) return
     setBusy(true)
     try {
       const photo = await cameraRef.current.takePictureAsync({ quality: 0.6, skipProcessing: false })
@@ -80,6 +98,9 @@ export function PhotoCapture({
       setOpen(false)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Photo capture failed.')
+      // CameraX gives no usable session after a capture error; drop the view so
+      // the next attempt mounts a fresh one instead of failing the same way.
+      setOpen(false)
     } finally {
       setBusy(false)
     }
@@ -88,13 +109,32 @@ export function PhotoCapture({
   if (open) {
     return (
       <View style={styles.cameraWrap}>
-        <CameraView ref={cameraRef} style={styles.camera} facing="back" animateShutter={false} />
+        <CameraView
+          key={cameraKey}
+          ref={cameraRef}
+          style={styles.camera}
+          facing="back"
+          animateShutter={false}
+          onCameraReady={() => setCameraReady(true)}
+          onMountError={(e) => {
+            setError(e.message ? `Camera failed to start: ${e.message}` : 'Camera failed to start.')
+            setOpen(false)
+          }}
+        />
         <View style={styles.cameraBar}>
           <Pressable onPress={() => setOpen(false)} style={styles.cameraBtn}>
             <Text style={styles.cameraBtnText}>Cancel</Text>
           </Pressable>
-          <Pressable onPress={capture} style={[styles.cameraBtn, styles.cameraBtnPrimary]}>
-            {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.cameraBtnText}>Capture</Text>}
+          <Pressable
+            onPress={capture}
+            disabled={busy || !cameraReady}
+            style={[styles.cameraBtn, styles.cameraBtnPrimary, !cameraReady && { opacity: 0.6 }]}
+          >
+            {busy || !cameraReady ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.cameraBtnText}>Capture</Text>
+            )}
           </Pressable>
         </View>
         {error ? <Text style={styles.error}>{error}</Text> : null}
@@ -131,6 +171,11 @@ export function PhotoCapture({
         <Text style={styles.attachBtnText}>📷 {label}</Text>
       </Pressable>
       {error ? <Text style={styles.error}>{error}</Text> : null}
+      {needsSettings ? (
+        <Pressable onPress={() => void Linking.openSettings()} style={styles.smallBtn}>
+          <Text style={styles.smallBtnText}>Open app settings</Text>
+        </Pressable>
+      ) : null}
     </View>
   )
 }
