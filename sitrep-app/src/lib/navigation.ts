@@ -279,6 +279,7 @@ export const PORTALS: Record<PortalId, PortalMeta> = {
         items: [
           { id: 'overview', moduleCode: 'M26', label: 'National Overview', icon: '◈', path: 'overview' },
           { id: 'security', moduleCode: 'M27', label: 'Security Status', icon: '🛡', path: 'security' },
+          { id: 'sitrep', moduleCode: 'M20', label: 'Field Reports', icon: '📨', path: 'sitrep' },
           { 
             id: 'command-screens', 
             moduleCode: 'EXT', 

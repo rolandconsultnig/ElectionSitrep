@@ -85,3 +85,84 @@ export async function generateDashboardPDF(
   // Download
   pdf.save(`${title.replace(/\s+/g, '_').toLowerCase()}_${Date.now()}.pdf`)
 }
+
+export type ReportSection = { heading?: string; lines: string[] }
+
+/**
+ * Text-based PDF for narrative reports (briefings, situation summaries).
+ * Unlike {@link generateDashboardPDF} it never rasterises the DOM, so it stays
+ * crisp and cannot fail on modern CSS colour functions (oklch, color-mix).
+ */
+export function generateReportPDF(title: string, sections: ReportSection[], classification: string = 'RESTRICTED') {
+  const pdf = new jsPDF('p', 'mm', 'a4')
+  const pageWidth = pdf.internal.pageSize.getWidth()
+  const pageHeight = pdf.internal.pageSize.getHeight()
+  const margin = 15
+  const maxWidth = pageWidth - margin * 2
+
+  pdf.setFont('helvetica', 'bold')
+  pdf.setFontSize(10)
+  pdf.setTextColor(200, 40, 40)
+  pdf.text(classification.toUpperCase(), pageWidth / 2, 10, { align: 'center' })
+
+  pdf.setFontSize(16)
+  pdf.setTextColor(20, 20, 20)
+  pdf.text(title.toUpperCase(), pageWidth / 2, 20, { align: 'center' })
+
+  pdf.setFont('helvetica', 'normal')
+  pdf.setFontSize(9)
+  pdf.setTextColor(110, 110, 110)
+  const timestamp = new Date().toLocaleString('en-GB', { timeZone: 'Africa/Lagos' })
+  pdf.text(`GENERATED: ${timestamp} WAT`, pageWidth / 2, 26, { align: 'center' })
+
+  pdf.setDrawColor(200, 200, 200)
+  pdf.line(margin, 30, pageWidth - margin, 30)
+
+  let y = 38
+  for (const section of sections) {
+    if (section.heading) {
+      if (y > pageHeight - 32) {
+        pdf.addPage()
+        y = 22
+      }
+      pdf.setFont('helvetica', 'bold')
+      pdf.setFontSize(11)
+      pdf.setTextColor(20, 20, 20)
+      pdf.text(section.heading, margin, y)
+      y += 6
+    }
+    pdf.setFont('helvetica', 'normal')
+    pdf.setFontSize(10)
+    pdf.setTextColor(60, 60, 60)
+    for (const line of section.lines) {
+      const wrapped = pdf.splitTextToSize(line, maxWidth) as string[]
+      for (const part of wrapped) {
+        if (y > pageHeight - 26) {
+          pdf.addPage()
+          y = 22
+        }
+        pdf.text(part, margin, y)
+        y += 5
+      }
+    }
+    y += 4
+  }
+
+  const pages = pdf.getNumberOfPages()
+  for (let page = 1; page <= pages; page += 1) {
+    pdf.setPage(page)
+    pdf.setDrawColor(200, 200, 200)
+    pdf.line(margin, pageHeight - 20, pageWidth - margin, pageHeight - 20)
+    pdf.setFont('helvetica', 'normal')
+    pdf.setFontSize(8)
+    pdf.setTextColor(110, 110, 110)
+    pdf.text('Property of the National Police Force - Situation Room', margin, pageHeight - 15)
+    pdf.text(`Page ${page} of ${pages}`, pageWidth - margin, pageHeight - 15, { align: 'right' })
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(10)
+    pdf.setTextColor(200, 40, 40)
+    pdf.text(classification.toUpperCase(), pageWidth / 2, pageHeight - 8, { align: 'center' })
+  }
+
+  pdf.save(`${title.replace(/\s+/g, '_').toLowerCase()}_${Date.now()}.pdf`)
+}

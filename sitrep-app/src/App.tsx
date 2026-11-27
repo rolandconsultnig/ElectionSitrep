@@ -51,6 +51,7 @@ import {
   IGPOverview,
   IGPResults,
   IGPSecurity,
+  IGPSitReps,
   IGPTimeline,
 } from './pages/portal/IGPPortalPages'
 import { AdminCredentialBatches } from './pages/portal/AdminCredentialBatches'
@@ -199,6 +200,7 @@ export default function App() {
         <Route index element={<Navigate to="overview" replace />} />
         <Route path="overview" element={<IGPOverview />} />
         <Route path="security" element={<IGPSecurity />} />
+        <Route path="sitrep" element={<IGPSitReps />} />
         <Route path="incident-command" element={<IncidentCommandPage />} />
         <Route path="taskforce" element={<InterAgencyTaskforcePage />} />
         <Route path="directives" element={<CommandDirectivesPage />} />
