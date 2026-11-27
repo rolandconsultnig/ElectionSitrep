@@ -18,25 +18,22 @@ const techColors = {
   black: '#030906',     // deep obsidian
 }
 
-const mapPins = [
-  { lat: 7.6195, lng: 5.2219, label: 'Kogi — ballot interference', severity: 'red' as const },
-  { lat: 4.8156, lng: 7.0498, label: 'Rivers — gunfire near collation', severity: 'red' as const },
-  { lat: 12.0022, lng: 8.592, label: 'Kano — peaceful', severity: 'green' as const },
-  { lat: 6.5244, lng: 3.3792, label: 'Lagos — EC8A submitted', severity: 'green' as const },
-  { lat: 9.0765, lng: 7.3986, label: 'FCT — high turnout', severity: 'green' as const },
-  { lat: 5.5325, lng: 5.8987, label: 'Delta — delayed materials', severity: 'amber' as const },
-]
+interface WallSummary {
+  counts: {
+    officersTotal: number
+    officersLive: number
+    reportsToday: number
+    openIncidents: number
+    criticalIncidents: number
+    sosActive: number
+  }
+  feed: { src: string; severity: string; title: string; stateName: string | null; puCode: string | null; createdAt: string }[]
+  incidentsGeo: { id: number; severity: string; title: string; lat: number; lng: number; stateName: string | null }[]
+  tally: { election: string; byParty: { abbreviation: string; votes: number }[]; reportingPus: number; totalVotes: number } | null
+}
 
-const liveFeedData = [
-  ['14:38', 'PU-KN-00221', 'Kogi', 'red', 'Ballot interference reported by agent.'],
-  ['14:35', 'PU-RV-00105', 'Rivers', 'red', 'Gunshots heard near collation center.'],
-  ['14:31', 'PU-LA-00842', 'Lagos', 'green', 'EC8A submitted — orderly.'],
-  ['14:28', 'PU-DE-00441', 'Delta', 'amber', 'INEC materials delayed by 3 hours.'],
-  ['14:20', 'PU-KN-00102', 'Kano', 'green', 'Voting concluded peacefully.'],
-  ['14:15', 'PU-FC-00991', 'FCT', 'green', 'High turnout, security present.'],
-  ['14:05', 'PU-RV-00222', 'Rivers', 'amber', 'Crowd control issues.'],
-  ['13:50', 'PU-OY-00114', 'Oyo', 'green', 'Queue management resolved.'],
-]
+const sevPin = (sev: string): 'red' | 'amber' | 'green' =>
+  sev === 'critical' || sev === 'high' ? 'red' : sev === 'medium' ? 'amber' : 'green'
 
 export function SituationRoomDashboard() {
   const [time, setTime] = useState(new Date())
@@ -65,25 +62,71 @@ export function SituationRoomDashboard() {
 
   const fieldOfficersQuery = useQuery({
     queryKey: ['field-operations-map-public'],
+    queryFn: async () => {
+      const data = await apiJson<{
+        officers: Array<{ userId: string; displayName?: string; lat: number; lng: number; live: boolean }>
+      }>('/api/public/situation-room/live')
+      const officers = data.officers ?? []
+      return {
+        active: officers.filter((o) => o.live),
+        inactive: officers.filter((o) => !o.live),
+      }
+    },
+    enabled: showFieldOfficers,
+    refetchInterval: 15_000,
+  })
+
+  const wallQuery = useQuery({
+    queryKey: ['situation-room-summary'],
+    queryFn: () => apiJson<WallSummary>('/api/public/situation-room/summary'),
+    refetchInterval: 15_000,
+  })
+
+  const syncQuery = useQuery({
+    queryKey: ['situation-room-sync-public'],
     queryFn: () =>
-      apiJson<{
-        active: Array<{ userId: string; username?: string; displayName?: string; lat: number; lng: number; stateHint?: string }>
-        inactive: Array<{ userId: string; displayName?: string; lat: number; lng: number; reason: string }>
-      }>('/api/admin/field-operations-map'),
-    enabled: showFieldOfficers
+      apiJson<{ sync: { active_layout: string; active_state_id: number | null } }>(
+        '/api/public/situation-room/sync',
+      ),
+    refetchInterval: 10_000,
   })
   
+  // Command-set wall sync: follow the controller's focused state on the map.
+  const syncStateId = syncQuery.data?.sync?.active_state_id ?? null
+  useEffect(() => {
+    if (syncStateId == null) return
+    const features = statesGeoQuery.data?.features
+    if (!Array.isArray(features)) return
+    const match = features.find(
+      (f: any) => Number(f?.properties?.id ?? f?.properties?.state_id) === Number(syncStateId),
+    )
+    const name = match?.properties?.name ?? match?.properties?.state_name
+    if (name) setSelectedStates([String(name)])
+  }, [syncStateId, statesGeoQuery.data])
+
   useEffect(() => {
     const timer = setInterval(() => setTime(new Date()), 1000)
     return () => clearInterval(timer)
   }, [])
 
+  const summary = wallQuery.data
+  const counts = summary?.counts
+
+  const mapPins = (summary?.incidentsGeo ?? []).map((i) => ({
+    lat: i.lat,
+    lng: i.lng,
+    label: `${i.title}${i.stateName ? ` — ${i.stateName}` : ''}`,
+    stateName: i.stateName,
+    severity: sevPin(i.severity),
+  }))
+
+  const tallyParties = summary?.tally?.byParty ?? []
   const tally = {
-    labels: ['APC', 'LP', 'PDP', 'NNPP', 'Others'],
+    labels: tallyParties.map((p) => p.abbreviation),
     datasets: [
       {
-        label: 'Votes (millions)',
-        data: [22.1, 19.4, 13.8, 3.1, 1.3],
+        label: 'Votes',
+        data: tallyParties.map((p) => p.votes),
         backgroundColor: [
           'rgba(6, 182, 212, 0.8)', // Cyan
           'rgba(59, 130, 246, 0.8)', // Blue
@@ -98,24 +141,35 @@ export function SituationRoomDashboard() {
     ],
   }
 
+  const sevCounts = { critical: 0, medium: 0, low: 0 }
+  for (const i of summary?.incidentsGeo ?? []) {
+    const k = sevPin(i.severity)
+    if (k === 'red') sevCounts.critical += 1
+    else if (k === 'amber') sevCounts.medium += 1
+    else sevCounts.low += 1
+  }
   const doughnut = {
-    labels: ['SW', 'NW', 'SE', 'SS', 'NC', 'NE'],
+    labels: ['Critical', 'Medium', 'Low'],
     datasets: [
       {
-        data: [72, 58, 84, 65, 49, 55],
+        data: [sevCounts.critical, sevCounts.medium, sevCounts.low],
         backgroundColor: [
-          'rgba(6, 182, 212, 0.6)', 
-          'rgba(59, 130, 246, 0.6)', 
-          'rgba(245, 158, 11, 0.6)', 
-          'rgba(16, 185, 129, 0.6)', 
-          'rgba(168, 85, 247, 0.6)', 
-          'rgba(100, 116, 139, 0.6)'
+          'rgba(244, 63, 94, 0.6)',
+          'rgba(245, 158, 11, 0.6)',
+          'rgba(16, 185, 129, 0.6)',
         ],
         borderColor: techColors.slate900,
         borderWidth: 2,
       },
     ],
   }
+
+  const volatility =
+    (counts?.sosActive ?? 0) > 0 || (counts?.criticalIncidents ?? 0) > 0
+      ? 'CRITICAL'
+      : (counts?.openIncidents ?? 0) > 0
+        ? 'ELEVATED'
+        : 'NOMINAL'
 
   return (
     <div className="relative min-h-screen bg-[#030906] text-slate-300 overflow-hidden font-(--font-syne)">
@@ -155,10 +209,10 @@ export function SituationRoomDashboard() {
 
         {/* Top KPIs */}
         <div className="mb-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-          <TacticalKpi label="PUs Reporting" value="84.2%" trend="+2.4% /hr" tone="cyan" icon="◒" />
-          <TacticalKpi label="Votes Observed" value="62.4M" trend="Nominal" tone="blue" icon="∑" />
-          <TacticalKpi label="Active Alerts" value="12" trend="Escalating" tone="amber" icon="⚠" />
-          <TacticalKpi label="Volatility Index" value="CRITICAL" trend="Code Red" tone="red" icon="⛝" />
+          <TacticalKpi label="PUs Reporting" value={(summary?.tally?.reportingPus ?? 0).toLocaleString()} trend={summary?.tally?.election ?? 'No election'} tone="cyan" icon="◒" />
+          <TacticalKpi label="Votes Observed" value={(summary?.tally?.totalVotes ?? 0).toLocaleString()} trend="PU collation" tone="blue" icon="∑" />
+          <TacticalKpi label="Active Alerts" value={String(counts?.openIncidents ?? 0)} trend={counts?.sosActive ? `${counts.sosActive} SOS ACTIVE` : `${counts?.reportsToday ?? 0} reports today`} tone="amber" icon="⚠" />
+          <TacticalKpi label="Volatility Index" value={volatility} trend={`${counts?.criticalIncidents ?? 0} critical · ${counts?.officersLive ?? 0}/${counts?.officersTotal ?? 0} officers live`} tone={volatility === 'NOMINAL' ? 'cyan' : 'red'} icon="⛝" />
         </div>
 
         {/* Main Grid */}
@@ -166,8 +220,9 @@ export function SituationRoomDashboard() {
           
           {/* Left Column: Tally and Turnout */}
           <div className="flex flex-col gap-6 xl:col-span-3">
-            <GlassCard title="LIVE TALLY [EC8A]" highlight="cyan">
+            <GlassCard title={summary?.tally ? `LIVE TALLY — ${summary.tally.election.toUpperCase()}` : 'LIVE TALLY [EC8A]'} highlight="cyan">
               <div className="h-[220px] w-full pt-4">
+                {tallyParties.length ? (
                 <Bar
                   data={tally}
                   options={{
@@ -180,9 +235,14 @@ export function SituationRoomDashboard() {
                     },
                   }}
                 />
+                ) : (
+                  <div className="flex h-full items-center justify-center font-(--font-mono) text-xs uppercase tracking-widest text-slate-500">
+                    No PU tallies received
+                  </div>
+                )}
               </div>
             </GlassCard>
-            <GlassCard title="REGIONAL TURNOUT" highlight="slate">
+            <GlassCard title="ALERT SEVERITY MIX" highlight="slate">
               <div className="h-[180px] w-full flex items-center justify-center pt-2">
                 <Doughnut
                   data={doughnut}
@@ -248,7 +308,7 @@ export function SituationRoomDashboard() {
               {/* Map container with tech styling */}
               <div className="flex-1 relative filter saturate-[0.8] contrast-125 sepia-[.1] hue-rotate-[180deg] invert-[0.9]">
                 <NigeriaMap 
-                  pins={selectedStates.length > 0 ? mapPins.filter(p => selectedStates.some(st => p.label.includes(st))) : mapPins} 
+                  pins={selectedStates.length > 0 ? mapPins.filter(p => p.stateName && selectedStates.includes(p.stateName)) : mapPins} 
                   statesGeo={statesGeoQuery.data}
                   selectedStates={selectedStates}
                   onStateClick={(stateName) => {
@@ -271,9 +331,11 @@ export function SituationRoomDashboard() {
           <div className="xl:col-span-3 h-full">
             <GlassCard title={`SITREP UPLINK // ${selectedStates.length > 0 ? selectedStates.join(', ').toUpperCase() : 'LIVE'}`} highlight="amber" className="h-full flex flex-col">
               <div className="flex-1 overflow-y-auto space-y-3 pr-2 scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent">
-                {liveFeedData
-                  .filter((row) => selectedStates.length === 0 || selectedStates.includes(row[2]))
-                  .map(([t, pu, st, sev, msg], idx) => (
+                {(summary?.feed ?? [])
+                  .filter((row) => selectedStates.length === 0 || (row.stateName && selectedStates.includes(row.stateName)))
+                  .map((row, idx) => {
+                  const sev = row.severity === 'critical' || row.severity === 'high' ? 'red' : row.severity === 'medium' ? 'amber' : 'green'
+                  return (
                   <div key={idx} className="group relative flex gap-3 rounded border border-slate-800/60 bg-slate-900/40 p-3 hover:bg-slate-800/60 transition-colors">
                     {/* Glowing side accent */}
                     <div className={`absolute left-0 top-0 w-0.5 h-full ${
@@ -284,16 +346,22 @@ export function SituationRoomDashboard() {
                     
                     <div className="flex-1 pl-2">
                       <div className="flex items-center justify-between font-(--font-mono) text-[10px] text-slate-500 mb-1">
-                        <span className="text-cyan-500/70">[{pu}]</span>
-                        <span>{t}</span>
+                        <span className="text-cyan-500/70">[{row.puCode ?? 'N/A'}]</span>
+                        <span>{new Date(row.createdAt).toLocaleTimeString('en-NG', { hour12: false, hour: '2-digit', minute: '2-digit' })}</span>
                       </div>
-                      <div className="text-sm font-medium text-slate-200 leading-snug">{msg}</div>
+                      <div className="text-sm font-medium text-slate-200 leading-snug">{row.title}</div>
                       <div className="mt-1.5 font-(--font-mono) text-[9px] uppercase tracking-widest text-slate-500">
-                        LOC: {st}
+                        LOC: {row.stateName ?? '—'}
                       </div>
                     </div>
                   </div>
-                ))}
+                  )
+                })}
+                {(summary?.feed ?? []).length === 0 && !wallQuery.isLoading && (
+                  <div className="py-10 text-center font-(--font-mono) text-xs uppercase tracking-widest text-slate-500">
+                    Awaiting first uplink
+                  </div>
+                )}
               </div>
             </GlassCard>
           </div>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiJson } from '../../lib/api'
+import { useCurrentElectionSlug } from '../../lib/useCurrentElection'
 
 interface TribunalBundle {
   id: number
@@ -37,8 +38,9 @@ interface TribunalBundle {
 }
 
 export const TribunalEvidenceBundleView: React.FC<{ electionSlug?: string }> = ({
-  electionSlug = 'presidential-2026',
+  electionSlug: electionSlugProp,
 }) => {
+  const electionSlug = useCurrentElectionSlug(electionSlugProp)
   const queryClient = useQueryClient()
   const [selectedBundle, setSelectedBundle] = useState<TribunalBundle | null>(null)
   const [showCompilerModal, setShowCompilerModal] = useState(false)
@@ -66,7 +68,7 @@ export const TribunalEvidenceBundleView: React.FC<{ electionSlug?: string }> = (
     queryFn: async () => {
       try {
         const json = await apiJson<{ states?: Array<{ id: number; name: string; code: string }> }>(
-          `/api/admin/elections/${encodeURIComponent(electionSlug)}/setup`,
+          '/api/geography/states',
         )
         return json.states || []
       } catch {
@@ -161,16 +163,20 @@ export const TribunalEvidenceBundleView: React.FC<{ electionSlug?: string }> = (
           <div className="rounded-xl border border-blue-900/30 bg-blue-950/20 p-3.5">
             <span className="text-xs font-medium text-blue-300 flex items-center gap-1.5">
               <span>🔐</span>
-              SHA-256 Verified Chains
+              Integrity-Hashed Bundles
             </span>
-            <div className="mt-1 text-2xl font-bold text-blue-200 tracking-tight">100%</div>
+            <div className="mt-1 text-2xl font-bold text-blue-200 tracking-tight">
+              {bundles.filter((b) => b.integrity_hash_sha256).length}
+            </div>
           </div>
           <div className="rounded-xl border border-indigo-900/30 bg-indigo-950/20 p-3.5">
             <span className="text-xs font-medium text-indigo-300 flex items-center gap-1.5">
               <span>⚖</span>
-              Legal Admissibility Seal
+              Tendered in Tribunal
             </span>
-            <div className="mt-1 text-2xl font-bold text-indigo-200 tracking-tight">Active</div>
+            <div className="mt-1 text-2xl font-bold text-indigo-200 tracking-tight">
+              {bundles.filter((b) => b.status === 'tendered_in_tribunal').length}
+            </div>
           </div>
         </div>
       </div>

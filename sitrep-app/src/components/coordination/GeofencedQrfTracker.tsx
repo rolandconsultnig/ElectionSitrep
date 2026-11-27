@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiJson } from '../../lib/api'
+import { useCurrentElectionSlug } from '../../lib/useCurrentElection'
 
 interface GeofenceRule {
   id: number
@@ -30,8 +31,9 @@ interface MatchedUnit {
 }
 
 export const GeofencedQrfTracker: React.FC<{ electionSlug?: string }> = ({
-  electionSlug = 'presidential-2026',
+  electionSlug: electionSlugProp,
 }) => {
+  const electionSlug = useCurrentElectionSlug(electionSlugProp)
   const queryClient = useQueryClient()
   const [targetLat, setTargetLat] = useState<number>(9.0765) // Default Abuja/Central
   const [targetLng, setTargetLng] = useState<number>(7.3986)

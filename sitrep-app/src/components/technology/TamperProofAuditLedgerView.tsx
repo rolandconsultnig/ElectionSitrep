@@ -2,25 +2,26 @@ import React, { useState, useEffect } from 'react';
 import { apiJson } from '../../lib/api';
 
 interface AuditBlock {
-  id: string;
   block_index: number;
-  previous_hash: string;
-  current_hash: string;
+  previous_block_hash: string;
+  current_block_hash: string;
   event_type: string;
-  event_payload: any;
-  actor_user_id: string | null;
+  payload_summary: any;
+  actor_id: string | null;
   actor_username: string | null;
   actor_role: string | null;
-  recorded_at: string;
+  tamper_seal_valid: boolean;
+  created_at: string;
 }
 
 interface VerificationResult {
-  is_valid: boolean;
-  block_count: number;
-  genesis_hash?: string;
-  latest_hash?: string;
+  verified: boolean;
+  totalBlocksAudited: number;
+  brokenBlockIndex: number | null;
+  genesisBlockHash: string | null;
+  tipBlockHash: string | null;
+  verifiedAt: string;
   error?: string;
-  broken_block_index?: number;
 }
 
 export const TamperProofAuditLedgerView: React.FC = () => {
@@ -35,8 +36,8 @@ export const TamperProofAuditLedgerView: React.FC = () => {
     setLoading(true);
     try {
       const url = eventTypeFilter
-        ? `/technology/audit-ledger/blocks?event_type=${encodeURIComponent(eventTypeFilter)}`
-        : '/technology/audit-ledger/blocks';
+        ? `/api/technology/audit-ledger/blocks?event_type=${encodeURIComponent(eventTypeFilter)}`
+        : '/api/technology/audit-ledger/blocks';
       const data = await apiJson<{ success: boolean; blocks: AuditBlock[] }>(url);
       if (data?.blocks) {
         setBlocks(data.blocks);
@@ -55,12 +56,16 @@ export const TamperProofAuditLedgerView: React.FC = () => {
     setVerifying(true);
     setVerification(null);
     try {
-      const result = await apiJson<VerificationResult>('/technology/audit-ledger/verify');
+      const result = await apiJson<VerificationResult>('/api/technology/audit-ledger/verify', { method: 'POST' });
       setVerification(result);
     } catch (err: any) {
       setVerification({
-        is_valid: false,
-        block_count: 0,
+        verified: false,
+        totalBlocksAudited: 0,
+        brokenBlockIndex: null,
+        genesisBlockHash: null,
+        tipBlockHash: null,
+        verifiedAt: new Date().toISOString(),
         error: err?.message || 'Cryptographic chain verification network error.'
       });
     } finally {
@@ -127,25 +132,25 @@ export const TamperProofAuditLedgerView: React.FC = () => {
         <div style={{
           padding: '16px 20px',
           borderRadius: '10px',
-          backgroundColor: verification.is_valid ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-          border: `1px solid ${verification.is_valid ? '#10b981' : '#ef4444'}`,
+          backgroundColor: verification.verified ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
+          border: `1px solid ${verification.verified ? '#10b981' : '#ef4444'}`,
           display: 'flex',
           alignItems: 'flex-start',
           gap: '12px'
         }}>
-          <span style={{ fontSize: '22px' }}>{verification.is_valid ? '✅' : '🚨'}</span>
+          <span style={{ fontSize: '22px' }}>{verification.verified ? '✅' : '🚨'}</span>
           <div>
-            <div style={{ fontWeight: 700, fontSize: '14px', color: verification.is_valid ? '#34d399' : '#f87171' }}>
-              {verification.is_valid ? 'Cryptographic Integrity Confirmed — 0 Tampering Detected' : 'Tampering Alert — Block Continuity Broken!'}
+            <div style={{ fontWeight: 700, fontSize: '14px', color: verification.verified ? '#34d399' : '#f87171' }}>
+              {verification.verified ? 'Cryptographic Integrity Confirmed — 0 Tampering Detected' : 'Tampering Alert — Block Continuity Broken!'}
             </div>
             <div style={{ fontSize: '12px', color: '#cbd5e1', marginTop: '4px' }}>
-              {verification.is_valid ? (
+              {verification.verified ? (
                 <>
-                  Audited <strong>{verification.block_count} blocks</strong> from Genesis to current tip. All SHA-256 hash chains, actor signatures, and block headers are mathematically continuous.
+                  Audited <strong>{verification.totalBlocksAudited} blocks</strong> from Genesis to current tip. All SHA-256 hash chains, actor signatures, and block headers are mathematically continuous.
                 </>
               ) : (
                 <>
-                  Chain verification failure: {verification.error || `Invalid hash at Block #${verification.broken_block_index}`}. Retroactive manipulation detected.
+                  Chain verification failure: {verification.error || `Invalid hash at Block #${verification.brokenBlockIndex}`}. Retroactive manipulation detected.
                 </>
               )}
             </div>
@@ -238,12 +243,12 @@ export const TamperProofAuditLedgerView: React.FC = () => {
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               {blocks.map((block) => {
-                const isSelected = selectedBlock?.id === block.id;
+                const isSelected = selectedBlock?.block_index === block.block_index;
                 const isGenesis = block.block_index === 1 || block.event_type === 'GENESIS';
 
                 return (
                   <div
-                    key={block.id}
+                    key={block.block_index}
                     onClick={() => setSelectedBlock(block)}
                     style={{
                       padding: '14px',
@@ -272,13 +277,13 @@ export const TamperProofAuditLedgerView: React.FC = () => {
                         </span>
                       </div>
                       <span style={{ fontSize: '11px', color: '#64748b' }}>
-                        {new Date(block.recorded_at).toLocaleTimeString()}
+                        {new Date(block.created_at).toLocaleTimeString()}
                       </span>
                     </div>
 
                     <div style={{ fontSize: '11px', fontFamily: 'monospace', color: '#94a3b8', wordBreak: 'break-all' }}>
                       <span style={{ color: '#64748b' }}>Hash: </span>
-                      {block.current_hash.slice(0, 24)}...{block.current_hash.slice(-8)}
+                      {block.current_block_hash.slice(0, 24)}...{block.current_block_hash.slice(-8)}
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', fontSize: '11px', color: '#64748b' }}>
@@ -306,9 +311,9 @@ export const TamperProofAuditLedgerView: React.FC = () => {
           {selectedBlock ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px' }}>
               <div>
-                <label style={{ fontSize: '11px', textTransform: 'uppercase', color: '#64748b', fontWeight: 600 }}>Block Index & ID</label>
+                <label style={{ fontSize: '11px', textTransform: 'uppercase', color: '#64748b', fontWeight: 600 }}>Block Index</label>
                 <div style={{ fontWeight: 600, color: '#f8fafc', marginTop: '2px' }}>
-                  Index #{selectedBlock.block_index} ({selectedBlock.id})
+                  Index #{selectedBlock.block_index}
                 </div>
               </div>
 
@@ -325,7 +330,7 @@ export const TamperProofAuditLedgerView: React.FC = () => {
                   wordBreak: 'break-all',
                   marginTop: '2px'
                 }}>
-                  {selectedBlock.previous_hash}
+                  {selectedBlock.previous_block_hash}
                 </div>
               </div>
 
@@ -342,7 +347,7 @@ export const TamperProofAuditLedgerView: React.FC = () => {
                   wordBreak: 'break-all',
                   marginTop: '2px'
                 }}>
-                  {selectedBlock.current_hash}
+                  {selectedBlock.current_block_hash}
                 </div>
               </div>
 
@@ -353,7 +358,7 @@ export const TamperProofAuditLedgerView: React.FC = () => {
                 </div>
                 <div>
                   <label style={{ fontSize: '11px', textTransform: 'uppercase', color: '#64748b', fontWeight: 600 }}>Timestamp</label>
-                  <div style={{ color: '#f8fafc', marginTop: '2px' }}>{new Date(selectedBlock.recorded_at).toLocaleString()}</div>
+                  <div style={{ color: '#f8fafc', marginTop: '2px' }}>{new Date(selectedBlock.created_at).toLocaleString()}</div>
                 </div>
               </div>
 
@@ -378,7 +383,7 @@ export const TamperProofAuditLedgerView: React.FC = () => {
                   maxHeight: '180px',
                   margin: '4px 0 0 0'
                 }}>
-                  {JSON.stringify(selectedBlock.event_payload, null, 2)}
+                  {JSON.stringify(selectedBlock.payload_summary, null, 2)}
                 </pre>
               </div>
             </div>

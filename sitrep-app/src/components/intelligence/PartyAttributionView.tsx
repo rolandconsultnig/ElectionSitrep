@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiJson } from '../../lib/api'
 import { PartyLogo } from '../PartyLogo'
+import { useCurrentElectionSlug } from '../../lib/useCurrentElection'
 
 interface PartySummaryItem {
   partyId: string
@@ -38,8 +39,9 @@ interface AttributionRecord {
 }
 
 export const PartyAttributionView: React.FC<{ electionSlug?: string }> = ({
-  electionSlug = 'presidential-2026',
+  electionSlug: electionSlugProp,
 }) => {
+  const electionSlug = useCurrentElectionSlug(electionSlugProp)
   const queryClient = useQueryClient()
   const [selectedRole, setSelectedRole] = useState<string>('all')
   const [selectedParty, setSelectedParty] = useState<string>('all')

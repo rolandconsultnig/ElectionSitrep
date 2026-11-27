@@ -1,7 +1,17 @@
 import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { apiJson } from '../../lib/api'
 import { SosAlertBanner, useActiveSos } from '../../components/SosAlertBanner'
 import { InteractiveSvgMap } from '../../components/InteractiveSvgMap'
 import type { StateIncident } from '../../components/InteractiveSvgMap'
+
+interface WallSummary {
+  feed: { src: string; severity: string; title: string; stateName: string | null; puCode: string | null; createdAt: string }[]
+  incidentsGeo: { id: number; severity: string; title: string; lat: number; lng: number; stateName: string | null }[]
+}
+
+const pinOf = (sev: string): 'green' | 'amber' | 'red' =>
+  sev === 'critical' || sev === 'high' ? 'red' : sev === 'medium' ? 'amber' : 'green'
 
 // GlassCard component extracted or duplicated for the cinematic feel
 function GlassCard({ title, children, className = '', highlight = 'cyan' }: { title: string, children: React.ReactNode, className?: string, highlight?: 'cyan' | 'slate' | 'amber' }) {
@@ -37,39 +47,32 @@ function GlassCard({ title, children, className = '', highlight = 'cyan' }: { ti
   )
 }
 
-const liveFeedData = [
-  ['14:38', 'PU-KN-00221', 'Kano', 'red', 'Ballot interference reported by agent.'],
-  ['14:35', 'PU-RV-00105', 'Rivers', 'red', 'Gunshots heard near collation center.'],
-  ['14:31', 'PU-LA-00842', 'Lagos', 'green', 'EC8A submitted ?" orderly.'],
-  ['14:28', 'PU-DE-00441', 'Delta', 'amber', 'INEC materials delayed by 3 hours.'],
-  ['14:20', 'PU-KN-00102', 'Kano', 'green', 'Voting concluded peacefully.'],
-  ['14:15', 'PU-FC-00991', 'Federal Capital Territory', 'green', 'High turnout, security present.'],
-  ['14:05', 'PU-RV-00222', 'Rivers', 'amber', 'Crowd control issues.'],
-  ['13:50', 'PU-OY-00114', 'Oyo', 'green', 'Queue management resolved.'],
-]
-
-// Determine incident severity by mapping liveFeedData to states
-const incidents: StateIncident[] = liveFeedData.reduce((acc, curr) => {
-  const stateName = curr[2];
-  const severity = curr[3];
-  // Use the most severe status for a state if multiple exist
-  const existing = acc.find(a => a.state === stateName);
-  const severityVal = severity as 'green' | 'amber' | 'red';
-  
-  if (!existing) {
-    acc.push({ state: stateName, severity: severityVal });
-  } else {
-    if (severityVal === 'red') existing.severity = 'red';
-    else if (severityVal === 'amber' && existing.severity !== 'red') existing.severity = 'amber';
-  }
-  return acc;
-}, [] as StateIncident[]);
-
 export function SvgMonitorDashboard() {
   const [time, setTime] = useState(new Date())
   const [selectedState, setSelectedState] = useState<string | null>(null)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const sosAlerts = useActiveSos()
+
+  const wallQuery = useQuery({
+    queryKey: ['situation-room-summary'],
+    queryFn: () => apiJson<WallSummary>('/api/public/situation-room/summary'),
+    refetchInterval: 15_000,
+  })
+  const feed = wallQuery.data?.feed ?? []
+
+  // Worst severity per state drives the map colouring
+  const incidents: StateIncident[] = feed.reduce((acc, curr) => {
+    if (!curr.stateName) return acc
+    const severityVal = pinOf(curr.severity)
+    const existing = acc.find((a) => a.state === curr.stateName)
+    if (!existing) {
+      acc.push({ state: curr.stateName, severity: severityVal })
+    } else {
+      if (severityVal === 'red') existing.severity = 'red'
+      else if (severityVal === 'amber' && existing.severity !== 'red') existing.severity = 'amber'
+    }
+    return acc
+  }, [] as StateIncident[])
   useEffect(() => {
     const timer = setInterval(() => setTime(new Date()), 1000)
     return () => clearInterval(timer)
@@ -173,33 +176,41 @@ export function SvgMonitorDashboard() {
           <div className="xl:col-span-4 h-full min-h-0">
             <GlassCard title={`SITREP UPLINK // ${selectedState ? selectedState.toUpperCase() : 'LIVE'}`} highlight="amber" className="h-full flex flex-col">
               <div className="flex-1 overflow-y-auto space-y-3 pr-2 scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent">
-                {liveFeedData
-                  .filter((row) => !selectedState || row[2] === selectedState)
-                  .map(([t, pu, st, sev, msg], idx) => (
+                {feed
+                  .filter((row) => !selectedState || row.stateName === selectedState)
+                  .map((row, idx) => {
+                  const sev = pinOf(row.severity)
+                  return (
                   <div key={idx} className="group relative flex gap-3 rounded border border-slate-800/60 bg-slate-900/40 p-3 hover:bg-slate-800/60 transition-colors">
                     {/* Glowing side accent */}
                     <div className={`absolute left-0 top-0 w-0.5 h-full ${
-                      sev === 'green' ? 'bg-[#10b981] shadow-[0_0_5px_#10b981]' 
-                      : sev === 'amber' ? 'bg-[#f59e0b] shadow-[0_0_5px_#f59e0b]' 
+                      sev === 'green' ? 'bg-[#10b981] shadow-[0_0_5px_#10b981]'
+                      : sev === 'amber' ? 'bg-[#f59e0b] shadow-[0_0_5px_#f59e0b]'
                       : 'bg-[#f43f5e] shadow-[0_0_5px_#f43f5e]'
                     }`}></div>
-                    
+
                     <div className="flex-1 pl-2">
                       <div className="flex items-center justify-between font-(--font-mono) text-[10px] text-slate-500 mb-1">
-                        <span className="text-cyan-500/70">[{pu}]</span>
-                        <span>{t}</span>
+                        <span className="text-cyan-500/70">[{row.puCode ?? 'N/A'}]</span>
+                        <span>{new Date(row.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>
                       </div>
-                      <div className="text-sm font-medium text-slate-200 leading-snug">{msg}</div>
+                      <div className="text-sm font-medium text-slate-200 leading-snug">{row.title}</div>
                       <div className="mt-1.5 font-(--font-mono) text-[9px] uppercase tracking-widest text-slate-500">
-                        LOC: {st}
+                        LOC: {row.stateName ?? '—'}
                       </div>
                     </div>
                   </div>
-                ))}
-                
-                {selectedState && liveFeedData.filter((row) => row[2] === selectedState).length === 0 && (
+                  )
+                })}
+
+                {selectedState && feed.filter((row) => row.stateName === selectedState).length === 0 && (
                   <div className="p-4 text-center font-(--font-mono) text-xs text-slate-500">
                     NO ACTIVE SITREPS FOR {selectedState.toUpperCase()}
+                  </div>
+                )}
+                {feed.length === 0 && !wallQuery.isLoading && (
+                  <div className="p-4 text-center font-(--font-mono) text-xs text-slate-500">
+                    AWAITING FIRST UPLINK
                   </div>
                 )}
               </div>

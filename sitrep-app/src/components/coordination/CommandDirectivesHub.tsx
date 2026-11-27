@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiJson } from '../../lib/api'
+import { useCurrentElectionSlug } from '../../lib/useCurrentElection'
 
 interface CommandDirective {
   id: number
@@ -23,8 +24,9 @@ interface CommandDirective {
 }
 
 export const CommandDirectivesHub: React.FC<{ electionSlug?: string }> = ({
-  electionSlug = 'presidential-2026',
+  electionSlug: electionSlugProp,
 }) => {
+  const electionSlug = useCurrentElectionSlug(electionSlugProp)
   const queryClient = useQueryClient()
   const [selectedPriority, setSelectedPriority] = useState<string>('all')
   const [showBroadcastModal, setShowBroadcastModal] = useState(false)
@@ -55,7 +57,7 @@ export const CommandDirectivesHub: React.FC<{ electionSlug?: string }> = ({
     queryFn: async () => {
       try {
         const json = await apiJson<{ states?: Array<{ id: number; name: string; code: string }> }>(
-          `/api/admin/elections/${encodeURIComponent(electionSlug)}/setup`,
+          '/api/geography/states',
         )
         return json.states || []
       } catch {
@@ -96,6 +98,9 @@ export const CommandDirectivesHub: React.FC<{ electionSlug?: string }> = ({
   const directives: CommandDirective[] = data?.directives || []
   const flashSignals = directives.filter((d) => d.priority === 'FLASH_SIGNAL')
   const operationalOrders = directives.filter((d) => d.priority === 'OPERATIONAL_ORDER')
+  const ackRequired = directives.filter((d) => d.require_acknowledgment)
+  const acknowledged = ackRequired.filter((d) => Number(d.ack_count) > 0).length
+  const ackRatio = ackRequired.length ? Math.round((acknowledged / ackRequired.length) * 100) : null
 
   const getPriorityBadge = (p: string) => {
     switch (p) {
@@ -178,7 +183,7 @@ export const CommandDirectivesHub: React.FC<{ electionSlug?: string }> = ({
               Acknowledgment Ratio
             </span>
             <div className="mt-1 text-2xl font-bold text-emerald-200 tracking-tight">
-              98.4% Receipts
+              {ackRatio === null ? '—' : `${ackRatio}% Receipts`}
             </div>
           </div>
         </div>

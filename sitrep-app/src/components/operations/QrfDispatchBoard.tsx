@@ -228,7 +228,7 @@ export function QrfDispatchBoardView({
                   </div>
                   <div>
                     <span className="text-[var(--portal-dim)]">Callsign:</span>{' '}
-                    <strong className="text-[var(--portal-fg)]">{u.vehicle_callsign || 'PATROL-01'}</strong>
+                    <strong className="text-[var(--portal-fg)]">{u.vehicle_callsign || '—'}</strong>
                   </div>
                 </div>
 

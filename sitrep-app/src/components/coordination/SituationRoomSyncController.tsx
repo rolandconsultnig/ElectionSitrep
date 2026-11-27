@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiJson } from '../../lib/api'
+import { useCurrentElectionSlug } from '../../lib/useCurrentElection'
 
 interface SyncState {
   id: number
@@ -13,8 +14,9 @@ interface SyncState {
 }
 
 export const SituationRoomSyncController: React.FC<{ electionSlug?: string }> = ({
-  electionSlug = 'presidential-2026',
+  electionSlug: electionSlugProp,
 }) => {
+  const electionSlug = useCurrentElectionSlug(electionSlugProp)
   const queryClient = useQueryClient()
   const [activeLayout, setActiveLayout] = useState<SyncState['active_layout']>('split_tactical')
   const [activeStateId, setActiveStateId] = useState<number | ''>('')
@@ -42,7 +44,7 @@ export const SituationRoomSyncController: React.FC<{ electionSlug?: string }> = 
     queryFn: async () => {
       try {
         const json = await apiJson<{ states?: Array<{ id: number; name: string; code: string }> }>(
-          `/api/admin/elections/${encodeURIComponent(electionSlug)}/setup`,
+          '/api/geography/states',
         )
         return json.states || []
       } catch {

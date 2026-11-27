@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiJson } from '../../lib/api'
+import { useCurrentElectionSlug } from '../../lib/useCurrentElection'
 
 interface TaskforceAgency {
   id: number
@@ -24,8 +25,9 @@ interface TaskforceAgency {
 }
 
 export const InterAgencyTaskforceBoard: React.FC<{ electionSlug?: string }> = ({
-  electionSlug = 'presidential-2026',
+  electionSlug: electionSlugProp,
 }) => {
+  const electionSlug = useCurrentElectionSlug(electionSlugProp)
   const queryClient = useQueryClient()
   const [selectedState, setSelectedState] = useState<string>('all')
   const [selectedAgency, setSelectedAgency] = useState<string>('all')
@@ -73,7 +75,7 @@ export const InterAgencyTaskforceBoard: React.FC<{ electionSlug?: string }> = ({
     queryFn: async () => {
       try {
         const json = await apiJson<{ states?: Array<{ id: number; name: string; code: string }> }>(
-          `/api/admin/elections/${encodeURIComponent(electionSlug)}/setup`,
+          '/api/geography/states',
         )
         return json.states || []
       } catch {

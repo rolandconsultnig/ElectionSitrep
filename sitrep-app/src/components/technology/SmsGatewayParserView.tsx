@@ -1,5 +1,5 @@
-import React, { useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import React from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { apiJson } from '../../lib/api'
 
 interface SmsInboundMessage {
@@ -14,15 +14,7 @@ interface SmsInboundMessage {
   created_at: string
 }
 
-export const SmsGatewayParserView: React.FC<{ electionSlug?: string }> = ({
-  electionSlug = 'presidential-2026',
-}) => {
-  const queryClient = useQueryClient()
-  const [senderPhone, setSenderPhone] = useState('+2348035558899')
-  const [channel, setChannel] = useState<'SMS' | 'USSD'>('SMS')
-  const [rawMessage, setRawMessage] = useState('SITREP 14/02/01/005 PEACEFUL 350 ACCREDITED 310 VOTED')
-  const [ingestSuccess, setIngestSuccess] = useState<string | null>(null)
-
+export const SmsGatewayParserView: React.FC<{ electionSlug?: string }> = () => {
   // 1. Fetch Inbound Queue
   const { data, isLoading } = useQuery({
     queryKey: ['sms-gateway-queue'],
@@ -41,21 +33,6 @@ export const SmsGatewayParserView: React.FC<{ electionSlug?: string }> = ({
     refetchInterval: 10000,
   })
 
-  // 2. Ingest SMS Mutation
-  const ingestMutation = useMutation({
-    mutationFn: async (payload: unknown) => {
-      return apiJson('/api/technology/sms-gateway/ingest', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      })
-    },
-    onSuccess: (res: any) => {
-      queryClient.invalidateQueries({ queryKey: ['sms-gateway-queue'] })
-      setIngestSuccess(`Message parsed & routed! Command: ${res?.message?.parsed_command || 'PROCESSED'}`)
-      setTimeout(() => setIngestSuccess(null), 4000)
-    },
-  })
-
   const messages: SmsInboundMessage[] = data?.messages || []
   const summary = data?.summary || {
     totalReceived: messages.length,
@@ -63,10 +40,6 @@ export const SmsGatewayParserView: React.FC<{ electionSlug?: string }> = ({
     ussdCount: messages.filter((m) => m.channel === 'USSD').length,
     processed: messages.filter((m) => m.parsing_status === 'processed').length,
     malformed: messages.filter((m) => m.parsing_status === 'malformed').length,
-  }
-
-  const handleTemplateSelect = (template: string) => {
-    setRawMessage(template)
   }
 
   return (
@@ -131,109 +104,6 @@ export const SmsGatewayParserView: React.FC<{ electionSlug?: string }> = ({
             </div>
           </div>
         </div>
-      </div>
-
-      {/* Ingestion Simulator */}
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 shadow-lg backdrop-blur-md space-y-4">
-        <h3 className="text-base font-semibold text-white flex items-center gap-2 border-b border-slate-800 pb-3">
-          <span>📡</span>
-          SMS / USSD Ingestion Bridge Simulator (Zero-Internet Gateway)
-        </h3>
-
-        {ingestSuccess && (
-          <div className="rounded-xl bg-emerald-500/20 border border-emerald-500/50 p-3.5 text-sm font-bold text-emerald-200 animate-fade-in flex items-center gap-2">
-            <span>✓</span>
-            {ingestSuccess}
-          </div>
-        )}
-
-        {/* Quick Syntax Templates */}
-        <div className="space-y-1">
-          <div className="text-xs font-semibold text-slate-400">Quick Syntax Presets:</div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => handleTemplateSelect('SITREP 14/02/01/005 PEACEFUL 350 ACCREDITED 310 VOTED')}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-mono text-slate-300 hover:bg-slate-700 cursor-pointer"
-            >
-              [SITREP] Standard Hourly Polling Tally
-            </button>
-            <button
-              type="button"
-              onClick={() => handleTemplateSelect('SOS 14/02/01/005 THUGGERY_SNATCH 4 ARMED HOODLUMS RAC CENTER')}
-              className="rounded-lg border border-rose-900/50 bg-rose-950/30 px-3 py-1 text-xs font-mono text-rose-300 hover:bg-rose-900/40 cursor-pointer"
-            >
-              [SOS] Immediate Threat Emergency Alert
-            </button>
-            <button
-              type="button"
-              onClick={() => handleTemplateSelect('*999*PU*14/02/01/005*VOTES*APC=210*PDP=180*LP=95#')}
-              className="rounded-lg border border-purple-900/50 bg-purple-950/30 px-3 py-1 text-xs font-mono text-purple-300 hover:bg-purple-900/40 cursor-pointer"
-            >
-              [USSD] Encrypted Result Tally Push
-            </button>
-          </div>
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (!rawMessage) return
-            ingestMutation.mutate({
-              electionSlug,
-              senderPhone,
-              channel,
-              rawMessage,
-            })
-          }}
-          className="space-y-4 pt-2"
-        >
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Sender Mobile MSISDN *</label>
-              <input
-                type="text"
-                value={senderPhone}
-                onChange={(e) => setSenderPhone(e.target.value)}
-                required
-                className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white font-mono focus:ring-2 focus:ring-sky-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Ingestion Channel *</label>
-              <select
-                value={channel}
-                onChange={(e) => setChannel(e.target.value as any)}
-                aria-label="Ingestion Channel"
-                className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white focus:ring-2 focus:ring-sky-500"
-              >
-                <option value="SMS">SMS Cellular Short Message</option>
-                <option value="USSD">USSD Interactive Session (*999#)</option>
-              </select>
-            </div>
-            <div className="flex items-end">
-              <button
-                type="submit"
-                disabled={ingestMutation.isPending}
-                className="w-full rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white hover:bg-sky-500 transition-all cursor-pointer shadow-md shadow-sky-600/30 disabled:opacity-50"
-              >
-                <span>⚡</span>
-                {ingestMutation.isPending ? 'Parsing...' : 'Simulate Inbound Message'}
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Inbound Raw Message Body *</label>
-            <textarea
-              value={rawMessage}
-              onChange={(e) => setRawMessage(e.target.value)}
-              required
-              rows={2}
-              className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white font-mono focus:ring-2 focus:ring-sky-500"
-            />
-          </div>
-        </form>
       </div>
 
       {/* Inbound Queue Logs */}

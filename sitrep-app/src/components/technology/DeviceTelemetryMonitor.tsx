@@ -1,6 +1,12 @@
 import React, { useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { apiJson } from '../../lib/api'
+
+/** Heartbeats older than this count as offline. */
+const ONLINE_THRESHOLD_MS = 15 * 60 * 1000
+
+const isOnline = (lastHeartbeat: string) =>
+  Number.isFinite(Date.parse(lastHeartbeat)) && Date.now() - Date.parse(lastHeartbeat) < ONLINE_THRESHOLD_MS
 
 interface DeviceTelemetry {
   id: number
@@ -26,9 +32,7 @@ interface DeviceTelemetry {
 }
 
 export const DeviceTelemetryMonitor: React.FC = () => {
-  const queryClient = useQueryClient()
   const [filterNetwork, setFilterNetwork] = useState<string>('all')
-  const [simulating, setSimulating] = useState(false)
 
   // 1. Fetch Devices Telemetry
   const { data, isLoading } = useQuery({
@@ -46,31 +50,6 @@ export const DeviceTelemetryMonitor: React.FC = () => {
       }>('/api/technology/telemetry/devices')
     },
     refetchInterval: 10000,
-  })
-
-  // 2. Simulate Heartbeat Mutation
-  const heartbeatMutation = useMutation({
-    mutationFn: async () => {
-      return apiJson('/api/technology/telemetry/heartbeat', {
-        method: 'POST',
-        body: JSON.stringify({
-          deviceId: `NPF-TERM-${Math.floor(1000 + Math.random() * 9000)}`,
-          batteryLevel: Math.floor(40 + Math.random() * 60),
-          batteryIsCharging: false,
-          networkType: '4G',
-          signalStrengthDbm: -68,
-          gpsLat: 9.0765 + (Math.random() - 0.5) * 0.05,
-          gpsLng: 7.3986 + (Math.random() - 0.5) * 0.05,
-          gpsAccuracyMeters: 4.2,
-          biometricLivenessScore: 0.998,
-          mockLocationDetected: false,
-        }),
-      })
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['officer-device-telemetry'] })
-      setSimulating(false)
-    },
   })
 
   const devices: DeviceTelemetry[] = data?.devices || []
@@ -109,17 +88,6 @@ export const DeviceTelemetryMonitor: React.FC = () => {
             </div>
           </div>
 
-          <button
-            onClick={() => {
-              setSimulating(true)
-              heartbeatMutation.mutate()
-            }}
-            disabled={simulating || heartbeatMutation.isPending}
-            className="flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-emerald-600/30 hover:bg-emerald-500 transition-all cursor-pointer disabled:opacity-50"
-          >
-            <span>📡</span>
-            {simulating ? 'Transmitting Heartbeat...' : 'Transmit Device Heartbeat'}
-          </button>
         </div>
 
         {/* Metrics Grid */}
@@ -193,7 +161,7 @@ export const DeviceTelemetryMonitor: React.FC = () => {
           <div className="py-12 text-center text-slate-400 text-sm">Loading field device telemetry...</div>
         ) : filteredDevices.length === 0 ? (
           <div className="py-12 text-center text-slate-500 text-sm">
-            No active terminal telemetry found. Click &quot;Transmit Device Heartbeat&quot; to ping this terminal.
+            No active terminal telemetry found. Devices appear here after their first heartbeat.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -270,9 +238,15 @@ export const DeviceTelemetryMonitor: React.FC = () => {
 
                   <div className="border-t border-slate-900 pt-2 flex items-center justify-between text-[11px] text-slate-500">
                     <span>Heartbeat: {new Date(dev.last_heartbeat).toLocaleTimeString()}</span>
-                    <span className="text-emerald-400 font-bold flex items-center gap-1">
-                      <span>●</span> Online Live
-                    </span>
+                    {isOnline(dev.last_heartbeat) ? (
+                      <span className="text-emerald-400 font-bold flex items-center gap-1">
+                        <span>●</span> Online
+                      </span>
+                    ) : (
+                      <span className="text-slate-500 font-bold flex items-center gap-1">
+                        <span>●</span> Offline
+                      </span>
+                    )}
                   </div>
                 </div>
               )
